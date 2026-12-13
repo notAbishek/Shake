@@ -1,31 +1,50 @@
-# VODKA
+# Shake
 
-**[💬 Join VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)** · **[☕ Support on Ko-fi](https://ko-fi.com/skuza)**
+Shake is a Windows x64 compatibility layer that runs an Xbox Series title from a copy you supply. It is built from three related GPL projects:
 
-VODKA (by **skuza**) is a high-performance standalone Windows x64 fork of `larp`, an Xbox Series compatibility layer. It runs the title from a copy you supply and focuses on pushing rendered frame rates, VRAM stability, and effortless PC setup.
+- **[VODKA](https://github.com/skuza-oss/vodka)** is the base: its renderer, memory handling, launcher and speed.
+- **[MiniXS](https://github.com/Androtim/MiniXS)** gave its lighting precision, shader fixes and the DLSS model for the Performance modes.
+- **[LarpCity (`larp`)](https://github.com/larpcity/larp)** gave its input reliability, forgiving settings files, crash fixes and the faster paths for Intel CPUs.
 
-**This repository and its release ZIP contain no original game files, game code, game assets, saves, caches, or proprietary SDK binaries.** Supply your own copy of the Xbox Series title. The project is independent of the game's developer and publisher. The layer uses replacement HLSL written by hand or adapted from the layer's own shader translation output. See `shaders/replace/README.md` in the source tree.
+**This repository contains no game files, game code, game assets, saves, caches or proprietary SDK binaries.** Supply your own copy of the title. The project is independent of the game's developer and publisher.
 
-## Community & support
+## What Shake changes
 
-- Chat, help and news: [VODKA on Fluxer](https://fluxer.gg/KWtkSeP9)
-- Support development: [Ko-fi](https://ko-fi.com/skuza)
-- Mirror (code and releases, used by the launcher when GitHub is down): [git.gtahub.st/skuza/vodka](https://git.gtahub.st/skuza/vodka)
+Against VODKA 0.6.3, its base:
+
+| Area | Change | Checked how |
+| --- | --- | --- |
+| Lighting, shadows, reflections, fog | 80 replacement shaders compute exactly again (95,922 `precise` marks VODKA had stripped for speed). **Lighting precision** switches between `exact` and `fast` | Compiled output: no driver-relaxed arithmetic left in the exact set; 72 of the 80 fast shaders are byte for byte VODKA's, the other 8 carry the fixes below |
+| Ground decals | No more black squares at render widths that are not a multiple of 128 (ultrawide) | Ported from MiniXS; not yet compared in game |
+| Water and volumetric fog | One bad pixel no longer spoils its whole tile | As above |
+| Water edges | No more red or bright lines where a wall, a post or a fence stands in front of water (cards with less than 10 GB) | The game's memory reuse rebuilt in a GPU test: 518,400 wrong pixels before, 0 after. Gone in play on an RTX 4060 Laptop (8 GB) |
+| Sun shadows | The three programs that shade sunlight are written anew: 2.6, 3.0 and 5.8 times as fast with the same picture | A test scene at 1080p on an RTX 4060 Laptop: 3.9 to 1.5 ms, 5.7 to 1.9 ms and 8.0 to 1.4 ms. In 40 random scenes together 0.002 % of the pixels or fewer differ from the game's own program. In play at native 1080p two of them went from 2.7 to 0.8 ms and 2.0 to 0.6 ms a frame |
+| Far shadows | Far leaves and ground in sunlight are no longer taken for shadow at medium and low shadow quality (the Series S profile uses medium) on NVIDIA cards | The game's program for the coarse shadow levels, run on an RTX 4060 Laptop: 98 % of the texels of level 4 wrong at medium quality, 0 with the new program at all four qualities. Not yet seen in game |
+| Shader constants | A shader that reads constants at a fixed place in a table gets them as a root view instead of a lookup through lists (LarpCity #3458) | All 25,692 programs of the game's list translate and pass the validator as before. Three heavy programs as the translator makes them (the sun shadow ones, before Shake replaced them) ran 5 to 7 % faster with the same picture on an RTX 4060 Laptop; not yet timed in play. A GPU test checks what the views read |
+| DLSS | Model K for Native, Quality and Balanced, as NVIDIA recommends; M for the Performance modes on RTX 40 and 50 | Unit test; timed on an RTX 4060 Laptop |
+| Textures | BC7 blocks unpack 1.8 times as fast, other formats up to 1.25 times | Measured on an i7-13650HX, same output |
+| Intel CPUs | `insertq` runs natively after its first use: 1.3 ns against about 1,150 ns. `monitorx`/`mwaitx` loops are patched the same way | First measured on an i7-13650HX; second from LarpCity's tests |
+| Keyboard and mouse | Taps and clicks shorter than a frame always register | Unit tests |
+| Controller | View + Menu (or LB + RB + View) opens F10; a drifting stick can no longer block input after it closes | Unit tests |
+| Settings files | One typo costs that one setting, not the keyboard and mouse. UTF-16 files, comments and quoted values are kept | Unit tests |
+| Crashes and hangs | Fixes for an audio use-after-free, streaming workers lost to an error, oversized file reads, stale async work and a frame generation race in NVIDIA's driver | Unit tests, except the driver race |
+| Laptops with two GPUs | The fast GPU is picked even when `shake.exe` is started directly. With frame generation, frames no longer tear on a screen wired to the other GPU | Tested on a laptop whose Intel GPU is listed first; the tearing change not yet seen in game |
+| Shader cache | Entries are checksummed, and a failed write no longer loses a shader | 19,054 shaders of a real cache: the same output as VODKA |
+
+Frame rates have **not** been measured against the three projects yet. `exact` costs GPU time in the ray tracing passes; set it to `fast` for VODKA's speed.
 
 ## Requirements
 
-- **An NVIDIA GeForce RTX card.** VODKA is built and tested on NVIDIA only. AMD and Intel cards are not supported: AMD cards often crash in the driver's shader compiler. On AMD, use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
+- **An NVIDIA GeForce RTX card.** Shake is built and tested on NVIDIA only. AMD and Intel cards are not supported: AMD cards often crash in the driver's shader compiler. On AMD, use [LarpCity's AMD build](https://github.com/larpcity/larp/releases).
 - Windows 10 or 11 x64 and an x86-64-v3 CPU with AVX2.
-- A Direct3D 12 GPU and driver with Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. The benchmark below used an RTX 3070 and the Series S preset. Other GPUs, drivers, and the Series X preset may behave differently. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
+- A Direct3D 12 GPU and driver with Shader Model 6.6, Resource Binding Tier 3 for direct descriptor indexing, and support for 32-lane waves. Hardware ray tracing requires DXR. [Direct3D 12 descriptor indexing requirements](https://microsoft.github.io/DirectX-Specs/d3d/HLSL_SM_6_6_DynamicResources.html#device-capability).
 - Microsoft Direct3D 12 Agility SDK 1.620.2 beside the executable. The downloader also offers DLSS, FidelityFX, Streamline, and SDL3 for the features you use.
 
 ## Quick start
 
-For a per-user Windows installation, download `VODKA-Setup.exe` and `SHA256SUMS.txt` from the same release. Compare the installer hash using `Get-FileHash -Algorithm SHA256 .\VODKA-Setup.exe` before running it. Choose a dedicated VODKA folder.
+Build it as described below, or extract `shake-win64.zip` to a writable folder outside your game directory. Started from the launcher, Shake keeps its saves and caches in `%APPDATA%\app.shake.launcher`, apart from those of VODKA and LarpCity; **PC Setup** in the launcher imports their saves. The first start translates every shader again, which takes some minutes.
 
-For a portable installation, download `vodka-win64.zip` and `SHA256SUMS.txt` from the same release. Compare the listed hash with the output of `Get-FileHash -Algorithm SHA256 .\vodka-win64.zip`, then extract the ZIP to a writable folder outside your game directory.
-
-To keep launcher settings beside the executable, create an empty file named `vodka-portable.txt` next to `vodka-launcher.exe` before first launch. Existing saves and settings stay where they are.
+To keep launcher settings beside the executable, create an empty file named `shake-portable.txt` next to `shake-launcher.exe` before first launch. Existing saves and settings stay where they are.
 
 New installations follow the Windows display language. Choose **Settings → Game & Paths → Launcher Language** to switch languages or return to **System Default**. This setting only changes the launcher. The game has its own text and subtitle setting.
 
@@ -33,7 +52,7 @@ If the mouse pointer stays visible while you use a controller, try setting `LARP
 
 ### GUI launcher
 
-Keep `vodka-launcher.exe` beside `vodka.exe`. Open the launcher, choose your game folder and install any missing files under **Runtimes**. Set graphics options on **Play** and remap keys in **Settings → Controls**. Changes save automatically. The launcher requires Microsoft Edge WebView2.
+Keep `shake-launcher.exe` beside `shake.exe`. Open the launcher, choose your game folder and install any missing files under **Runtimes**. Set graphics options on **Play** and remap keys in **Settings → Controls**. Changes save automatically. The launcher requires Microsoft Edge WebView2.
 
 ### Command line
 
@@ -47,10 +66,10 @@ $env:LARP_MFG_UNLOCKER = Join-Path $PWD.Path 'mfg\MFGUnlocker.dll'
 $env:LARP_FSR_PATH = Join-Path $PWD.Path 'fsr'
 $env:LARP_RESOLUTION = '1920x1080'
 $env:LARP_FRAME_RATE = '60'
-.\vodka.exe run 'F:\Games\Xbox Series Title\game_scarlett_master.exe' --execute --console series-s
+.\shake.exe run 'F:\Games\Xbox Series Title\game_scarlett_master.exe' --execute --console series-s
 ```
 
-Run `.\vodka.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\larp\data` and `%LOCALAPPDATA%\larp\cache`. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
+Run `.\shake.exe config` to see the active data and cache paths. On Windows they default to `%LOCALAPPDATA%\Shake\data` and `%LOCALAPPDATA%\Shake\cache` when `shake.exe` is run by itself; the launcher uses `data` and `cache` in `%APPDATA%\app.shake.launcher`. Set `LARP_DATA_DIR` and `LARP_CACHE_DIR` to use other locations outside the source checkout.
 
 ### Native DLSS Frame Generation on RTX 20/30/40/50 (Built-in MFG-Unlocker)
 
@@ -74,23 +93,32 @@ On either profile, DLSS at 1920×1080 uses 1920×1080 for DLAA, 1280×720 for Qu
 
 FSR is also available for both upscaler and frame generator (`frame_generator = fsr`, `frame_generation = 2x`). The benchmark figures below count native rendered frames with frame generation disabled.
 
+### Lighting precision
+
+**Settings → Graphics → Lighting precision**, the same option in F10, `shader_precision` in `settings.ini` or `LARP_SHADER_PRECISION`:
+
+- `exact` (default): lighting, shadows, reflections and fog are computed as on the console.
+- `fast`: the graphics driver may fuse and reorder that arithmetic. Faster, with possible noise and light leaks.
+
+It takes effect at the next start.
+
 ### PC Setup
 
-The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `vodka.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up VODKA's own saves first.
+The launcher's **PC Setup** page (opened once on first start) checks the usual causes of crashes and low frame rates: pagefile, NVIDIA shader cache profile, which GPU runs `shake.exe` on PCs with two GPUs, hardware-accelerated GPU scheduling, driver version, game files, controller remappers, overlays, RAM and disk space, plus settings for your card's VRAM. **Apply all recommended** fixes them in one go (pagefile and GPU scheduling ask for administrator approval and a restart). Coming from LarpCity? The same page finds your LarpCity saves and imports them, backing up Shake's own saves first.
 
 ### Mods
 
-`.dll` and `.asi` mods in a `mods` folder beside `vodka.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. Mods run with full access to your PC: only use ones you trust.
+`.dll` and `.asi` mods in a `mods` folder beside `shake.exe` load before the game starts (ported from LarpCity). `.asi` files beside ViceHook (`vicehook.dll`) are left to it. `LARP_MODS_DIR` adds another folder, `LARP_NO_MODS=1` turns loading off. Mods run with full access to your PC: only use ones you trust.
 
 ### Ultrawide (built-in VI-Ultrawide)
 
-Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`) to play at your monitor's own resolution: 21:9, 32:9 or any other shape, with the HUD and menus laid out for it and the loading art fitted. It is [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) by **outcome**, built into `vodka.exe` (no `dxgi.dll` needed). Its options (a fixed `res_x`/`res_y` instead of the monitor's, `fov_scale`, `hud_scale`, `disable_upscaling`, ...) are in `ultrawide\uw-options.ini` beside `vodka.exe`, created on the first start with it on. Off by default; 16:9 players need nothing.
+Turn on **Ultrawide** in the launcher's Graphics page (or set `LARP_ULTRAWIDE=1`) to play at your monitor's own resolution: 21:9, 32:9 or any other shape, with the HUD and menus laid out for it and the loading art fitted. It is [VI-Ultrawide](https://github.com/outcome/VI-Ultrawide) by **outcome**, built into `shake.exe` (no `dxgi.dll` needed). Its options (a fixed `res_x`/`res_y` instead of the monitor's, `fov_scale`, `hud_scale`, `disable_upscaling`, ...) are in `ultrawide\uw-options.ini` beside `shake.exe`, created on the first start with it on. Off by default; 16:9 players need nothing.
 
-**16:10 monitors:** pick a 16:10 size in the launcher's Resolution list (3840x2400, 2560x1600, 1920x1200, 1680x1050 or 1280x800), or set `LARP_RESOLUTION` to one. The title's own mode list is 16:9 only, so these sizes start VI-Ultrawide's resolution, aspect and UI patches at the size you picked, with or without the Ultrawide toggle. `uw-options.ini` is not used with a 16:10 Resolution; VODKA sizes the back buffers and memory pools for the 16:10 output itself. Going back to a 16:9 size or Auto later is fine: a 16:10 size the game saved is put back to the 16:9 size inside it when the patches are not on.
+**16:10 monitors:** pick a 16:10 size in the launcher's Resolution list (3840x2400, 2560x1600, 1920x1200, 1680x1050 or 1280x800), or set `LARP_RESOLUTION` to one. The title's own mode list is 16:9 only, so these sizes start VI-Ultrawide's resolution, aspect and UI patches at the size you picked, with or without the Ultrawide toggle. `uw-options.ini` is not used with a 16:10 Resolution; Shake sizes the back buffers and memory pools for the 16:10 output itself. Going back to a 16:9 size or Auto later is fine: a 16:10 size the game saved is put back to the 16:9 size inside it when the patches are not on.
 
 ### Native PC Keyboard & Mouse Controls
 
-VODKA ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boat/aircraft controls, surgical native RAGE actions (`H` headlights, `G` quick throw/detonate, `X` swap camera shoulder, `Ctrl` underwater dive, `RMB` drive-by aim without braking, scroll-wheel weapon switching, 0 ms minigame right-stick detection), PC keyboard key-cap / PlayStation button prompts, and a live in-game **`F10 → Controls`** editor (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later).
+Shake ships with native 1:1 raw mouse aiming, context-aware per-seat driving/boat/aircraft controls, surgical native RAGE actions (`H` headlights, `G` quick throw/detonate, `X` swap camera shoulder, `Ctrl` underwater dive, `RMB` drive-by aim without braking, scroll-wheel weapon switching, 0 ms minigame right-stick detection), PC keyboard key-cap / PlayStation button prompts, and a live in-game **`F10 → Controls`** editor (ported from `CNF-Mouse-Keyboard`, `Night6767/NativeKeyboardandMouse`, `Darner`, and `larpcity/larp`, GPL-3.0-or-later).
 
 > **In-game preset:** Set the game's in-game controller scheme (**Pause → Settings → Controls**) to **`Classic`** (the game's stock default on fresh saves) so `Shift` = Sprint, `Ctrl` = Crouch, `Space` = Jump/Handbrake, `R` = Reload, `Q` = Cover, and PC key-cap prompts match out of the box.
 
@@ -109,60 +137,17 @@ In **Settings → Graphics → Post-Processing & Screen Effects** (also in `sett
 
 All five shader/hook toggles default to **On** (leaving the title's look and full shader cache untouched until toggled off).
 
-## Performance
-
-Measured on an **RTX 3070 8 GB** + **Ryzen 5 7600 (6C/12T)**, Xbox Series S preset, **1920×1080**, **DLSS Quality (Preset K)**, **Hardware Ray Tracing ON**, **Native / Frame Generation OFF**, 8 subrender workers, warm caches:
-
-### VODKA v0.4.0 vs LarpCity `v1.2.6-rc.2` (Back-to-Back Warm Runs, `-NoCardTimes`)
-
-| Benchmark | **VODKA v0.4.0** | LarpCity `v1.2.6-rc.2` (`06c7b857`) | Gain |
-| --- | ---: | ---: | ---: |
-| **City — Median (120 s open world)** | **`30.4 fps`** (`33.0 ms`) | `25.4 fps` (`39.4 ms`) | **+19.7%** (`+5.0 fps` / `-6.4 ms`) |
-| **City — Matched Draws (`8.4k–9.1k`)** | **`29.8 fps`** | `26.0 fps` | **+14.6%** (`+3.8 fps`) |
-| **City — 1% Low (p99 frametime)** | **`23.4 fps`** (`42.8 ms`) | `20.4 fps` (`49.1 ms`) | **+14.7%** (`+3.0 fps`) |
-| **City — CPU Frame Prep** | **`3.9 ms`** | `6.3 ms` | **-38.1%** (`-2.4 ms`) |
-| **Prologue — Median (best of 2 `rc.2`)** | **`47.0 fps`** | `43.2 fps` | **+8.8%** (`+3.8 fps`) |
-| **Prologue — 1% Low (p99 frametime)** | **`36.2 fps`** | `33.0 fps` | **+9.7%** (`+3.2 fps`) |
-| **Prologue — Peak VRAM** | **`6,122 MB`** | `6,414 MB` | **-292 MB** |
-
-### Deterministic Prologue Cutscene (Historical Progression, `-NoCardTimes`)
-
-| Metric / Draw Band | Original `cnf` v2 (`ce75e9b`) | **VODKA v0.2.2** | **VODKA v0.3.0 (Fat LTO + PGO)** | Gain vs `cnf` v2 |
-| --- | --- | --- | --- | --- |
-| **Overall Median FPS** | `40.20 fps` (`25.60 ms`) | `49.70 fps` (`20.10 ms`) | **`49.70 fps`** (`20.10 ms`) | **+23.6%** (`-5.50 ms`) |
-| **Overall Mean FPS** | `36.34 fps` | `45.59 fps` | **`47.11 fps`** | **+29.6%** |
-| **500–2000 draws** (interior / close-ups) | `43.80 fps` (`23.90 ms`) | `52.50 fps` (`19.10 ms`) | **`55.20 fps`** (`18.10 ms`) | **+26.0%** (`-5.80 ms`) |
-| **3000–4500 draws** (heavy outdoor / water) | `27.60 fps` (`36.20 ms`) | `35.90 fps` (`27.80 ms`) | **`38.60 fps`** | **+39.9%** |
-| **4500–7000 draws** (peak complexity) | `31.50 fps` (`31.70 ms`) | `35.90 fps` (`27.80 ms`) | **`36.90 fps`** | **+17.1%** |
-| **Time to World Entry** | `60.5 s` | `52.4 s` | **`42.4 s`** | **-29.9%** (`-18.1 s`) |
-| **Peak VRAM** | `7511 MB` | `7428 MB` | **`6415 MB`** | **-1096 MB** |
-
-### Apples-to-Apples Same-Path `v0.2.2` → `v0.3.0` Progression (`LARP_CARD_TIMES=1`, `-Fast`)
-
-| Build (same binary path & warm cache) | Overall Median | Mean | 1% Low | CPU Prep Median | `500–2000` draws | `3000–4500` draws |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **VODKA v0.2.2** baseline | `38.70 fps` (`26.00 ms`) | `39.67 fps` | `25.40 fps` | `6.20 ms` | `49.50 fps` (`22.00 ms`) | `30.20 fps` |
-| **VODKA v0.3.0 (Fat LTO + PGO)** | **`50.00 fps`** (`20.00 ms`) | **`47.14 fps`** | **`33.40 fps`** | **`3.00 ms`** | **`55.70 fps`** (`18.40 ms`) | **`37.60 fps`** |
-| **Net `v0.3.0` Gain vs `v0.2.2`** | **+11.30 FPS (+29.2%)** | **+7.47 FPS** | **+8.00 FPS (+31.5%)** | **-3.20 ms (>2×)** | **+6.20 FPS (-3.60 ms)** | **+7.40 FPS (+24.5%)** |
-
-### Open-World City Stress Test (`v0.3.0`, 15 s warmup + 120 s measurement, `-NoCardTimes`, 7000+ draws)
-
-- **Overall:** **`33.00 fps` median** (`30.30 ms`), **`32.96 fps` mean**, **`48.4 s` world entry**, **`5867 MB` peak VRAM** (with NVIDIA DXCache trimmer reclaiming up to **~3.0 GB** of system RAM working set and `sendprep` gaining up to **1.29 ms/frame** of CPU/GPU overlap).
-- **By draw band:** `3000–4500`: **`37.70 fps`** · `4500–7000`: **`33.10 fps`** · `7000+`: **`32.00 fps`** (`31.30 ms`).
-
-In addition to Sprints 1–8 (which cut D3D12 command-list submissions from **152.5 to 78 lists/frame** and stripped >28,000 static DXIL instructions while keeping bit-exact unfused `SV_Position` invariance), `v0.3.0` adds Fat LTO + Prologue/City PGO (`x86-64-v3`), `RaytraceVBuffer` release-counter removal & `RAY_FLAG_SKIP_PROCEDURAL_PRIMITIVES` across 81 compute RT shaders, VRAM `LiveSlab` + `PREFER_FAST_TRACE` DXR acceleration, lock-free descriptor & region hot paths, 8 GB VRAM size-segregated heaps + `ownedslab` + `placeline`, split `sendprep` submissions, the complete **Gimzzy v3.0.0** audio-crackling and RAM/VRAM leak fix pack, and `larp-shader` exact mesh output counts & native f16/interp fixes. See the [changelog](CHANGELOG.md) for full details.
-
-### Offline shader prewarming
+## Offline shader prewarming
 
 To pre-translate shaders into the active `LARP_CACHE_DIR\shaders` cache before launching (also integrated into the GUI launcher):
 
 ```powershell
-.\vodka.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
+.\shake.exe prepare-shaders 'F:\Games\Xbox Series Title' --pipelines
 ```
 
 ## Diagnosing long frames
 
-Keep the shader cache when updating. The first launch can take longer while VODKA refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.
+Keep the shader cache when updating. The first launch can take longer while Shake refreshes the pipeline manifest. It loads previously used pipelines and shadow casters while there is enough free RAM and Windows commit space.
 
 The log reports frame intervals of 65 ms or more after startup. Search for `hitch: frame interval` and `DLSS frame generation: paused`. Times are in milliseconds. The preparation, wait and presentation counters can overlap, so adding them can overstate the delay.
 
@@ -179,6 +164,9 @@ Optional environment variables for troubleshooting are listed below. Restart the
 | `LARP_KEEP_GRAPHICS_PIPELINES=base` | Keep extra base pipelines in RAM. `all` adds quad variants. Both can increase startup time and memory use. Extra retention stops below 4 GiB of physical or commit headroom. Leave unset for selective preloading. |
 | `LARP_RR_PREWARM_SR=0` | Skip early creation of the fallback upscaler on high-memory GPUs. |
 | `LARP_DLSS_KEEP_SR=0` | Release Super Resolution while Ray Reconstruction is active to conserve VRAM. A transition can take longer. |
+| `LARP_ROOT_VIEWS=0` | Read every table's constants through its list, as VODKA does. Every shader is translated again at the next start. |
+| `LARP_NO_TEARING=0` | Allow tearing with frame generation even when the screen is wired to another GPU than the one drawing. |
+| `LARP_ALIAS_WIPE=0` | Do not clear the water's light targets where the game discards them. On cards with less than 10 GB this brings back red lines at water edges. |
 
 Scheduling, pipeline retention and long-frame diagnostics incorporate work from [recompdev/Tequila v0.1.0](https://github.com/recompdev/tequila/tree/b1bafc74a939a183e36f98b175cb277c15a50b1f) under the GNU GPL.
 
@@ -203,11 +191,17 @@ To package a clean checkout, run the release script. For a local test build with
 .\scripts\build-release.ps1
 ```
 
-The script builds `vodka.exe` with `-C target-cpu=x86-64-v3` and bundles it with `vodka-launcher.exe` and the replacement shaders. It writes the portable folder, ZIP, installer and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
+The script builds `shake.exe` with `-C target-cpu=x86-64-v3` and bundles it with `shake-launcher.exe` and the replacement shaders. It writes the portable folder, ZIP, installer and checksums under `dist\`. Use `-SkipInstaller` for a portable build. This also removes any previous installer from `dist\`. Use `-TargetDir` for a dedicated Cargo output directory or `-SkipBuild` to repackage an existing compatible release build. Extract the resulting ZIP outside the checkout and follow the quick start.
 
 ## License and credits
 
-VODKA is licensed under **GPL-3.0-or-later**. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
+Shake is licensed under **GPL-3.0-or-later**, as are the projects it is built from. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
+
+- **[VODKA](https://github.com/skuza-oss/vodka)**, by skuza and contributors, is the base of Shake: this repository carries its history.
+- **[MiniXS](https://github.com/Androtim/MiniXS)**, by Androtim and contributors, provided the exact shader arithmetic, the decal, volumetric and ray guards, and the DLSS defaults.
+- **[LarpCity](https://github.com/larpcity/larp)** contributors provided the changes listed in the [changelog](CHANGELOG.md) with their numbers.
+
+The projects VODKA credits, as it credits them:
 
 - **VIctory**, by Marvisak and contributors, provides the original Xbox Series compatibility layer. [VIctory](https://github.com/Marvisak/VIctory).
 - **XCL**, by ivall and contributors, served as a reference for title behavior. The resulting fixes were written in VIctory's code. [XCL](https://github.com/ivall/xcl).

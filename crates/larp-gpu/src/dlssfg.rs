@@ -1140,7 +1140,8 @@ impl Presenting {
         let _zone = larp_tracy::zone!("frame generation: swap chain Present");
         let (sync_interval, flags) = crate::host::present_params();
         // SAFETY: our swap chain, whose current buffer a list on the queue writes.
-        crate::host::presented(unsafe { self.swap_chain.Present(sync_interval, flags) });
+        let shown = crate::residency::present_apart(|| unsafe { self.swap_chain.Present(sync_interval, flags) });
+        crate::host::presented(shown);
         PRESENTED.fetch_add(1, Relaxed);
     }
 
@@ -1329,6 +1330,7 @@ fn switch(
             *presenting = Some(made);
             static PACER: Once = Once::new();
             PACER.call_once(|| {
+                crate::residency::paced();
                 let _ = std::thread::Builder::new().name("larp-frame-pacer".into()).spawn(pacer);
             });
         }

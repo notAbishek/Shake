@@ -10,6 +10,11 @@
 //! source is copied beside the output. A file that fails, or is misnamed,
 //! fails the build.
 //!
+//! The sources mark the values the console computes exactly `precise`. Those
+//! that can do without name `FAST_MATH`, and are compiled a second time with
+//! it, which defines `precise` away, into `target/shader-replace-fast/`: what the option `shader_precision`
+//! (`LARP_SHADER_PRECISION=fast`) puts in place of the first.
+//!
 //! The compiler is dxc: the one `DXC` names, else on a Windows host the
 //! newest of the Windows Kits, else `dxc` on the path. Flags: `-O3` (dxc's
 //! default, stated); validation on, which also writes the container's hash
@@ -36,14 +41,14 @@ fn main() {
     build_id();
 }
 
-/// Embeds `VODKA_BUILD_ID` (set by `scripts/build-release.ps1` to the commit
+/// Embeds `SHAKE_BUILD_ID` (set by `scripts/build-release.ps1` to the commit
 /// and a per-build nonce; `dev` otherwise) as `BUILD_ID` in `main.rs`. The
 /// release script looks for that exact text in the executable it packages,
 /// so it cannot ship an executable left over from an earlier build.
 fn build_id() {
-    println!("cargo:rerun-if-env-changed=VODKA_BUILD_ID");
-    let id = std::env::var("VODKA_BUILD_ID").ok().filter(|v| !v.is_empty());
-    println!("cargo:rustc-env=VODKA_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
+    println!("cargo:rerun-if-env-changed=SHAKE_BUILD_ID");
+    let id = std::env::var("SHAKE_BUILD_ID").ok().filter(|v| !v.is_empty());
+    println!("cargo:rustc-env=SHAKE_BUILD_ID={}", id.as_deref().unwrap_or("dev"));
 }
 
 /// A replacement's stage names and dxc's target profiles.
@@ -97,12 +102,22 @@ fn dxc() -> PathBuf {
     "dxc".into()
 }
 
+/// A source to compile, where to, and whether with `FAST_MATH`.
+struct Job<'a> {
+    from: &'a Path,
+    to: PathBuf,
+    profile: &'static str,
+    fast: bool,
+}
+
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
-fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), String> {
+fn compile(dxc: &Path, job: &Job) -> Result<(), String> {
+    let Job { from, to, profile, fast } = job;
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
         .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"])
+        .args(fast.then_some("-DFAST_MATH"))
         .arg(from)
         .arg("-Fo")
         .arg(&part)
@@ -117,7 +132,7 @@ fn compile(dxc: &Path, from: &Path, to: &Path, profile: &str) -> Result<(), Stri
 // The output directory is locked across builds. Within a build every job
 // owns a distinct destination (and staging file). Limit parallel DXC memory
 // use even on large machines, and keep cargo -j1 serial.
-fn compile_pending(jobs: Vec<(&Path, PathBuf, &str)>, failed: &mut Vec<String>) {
+fn compile_pending(jobs: Vec<Job>, failed: &mut Vec<String>) {
     if jobs.is_empty() {
         return;
     }
@@ -131,7 +146,7 @@ fn compile_pending(jobs: Vec<(&Path, PathBuf, &str)>, failed: &mut Vec<String>) 
     let queue = std::sync::Mutex::new(jobs.into_iter());
     let worker = || {
         std::iter::from_fn(|| queue.lock().unwrap().next())
-            .filter_map(|(from, to, profile)| compile(&compiler, from, &to, profile).err())
+            .filter_map(|job| compile(&compiler, &job).err())
             .collect::<Vec<_>>()
     };
     std::thread::scope(|scope| {
@@ -151,13 +166,17 @@ fn replacements() {
     let out = repo.join("target").join("shader-replace");
     println!("cargo:rerun-if-changed={}", shaders.display());
     println!("cargo:rerun-if-changed={}", out.display());
+    let fast_out = repo.join("target").join("shader-replace-fast");
+    println!("cargo:rerun-if-changed={}", fast_out.display());
     println!("cargo:rerun-if-env-changed=DXC");
     let Ok(entries) = std::fs::read_dir(&sources) else {
         return;
     };
     let mut files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
     files.sort();
-    std::fs::create_dir_all(&out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    for out in [&out, &fast_out] {
+        std::fs::create_dir_all(out).unwrap_or_else(|e| panic!("{}: {e}", out.display()));
+    }
     // Debug, release and cross-target builds share this output, even with
     // separate Cargo target directories. Serialize the freshness check and
     // publication so another build cannot rename the same DXC staging file.
@@ -192,11 +211,14 @@ fn replacements() {
             }
             continue;
         }
-        let to = out.join(format!("{name}.dxil"));
-        if modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
-            continue;
+        let two_ways = std::fs::read_to_string(path).is_ok_and(|text| text.contains("#ifdef FAST_MATH"));
+        for fast in [false, true] {
+            let to = if fast { &fast_out } else { &out }.join(format!("{name}.dxil"));
+            if (fast && !two_ways) || modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+                continue;
+            }
+            jobs.push(Job { from: path.as_path(), to, profile, fast });
         }
-        jobs.push((path.as_path(), to, profile));
     }
     compile_pending(jobs, &mut failed);
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));

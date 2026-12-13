@@ -368,7 +368,7 @@ function refineFailureNotice(raw: string): { text: string; actions: NoticeAction
   const isPagefileOom = /^Windows ran out of virtual memory \/ pagefile/i.test(raw)
   const gpuCode = /^GPU (?:failure|Driver Reset \/ Device Removed) \(0x(887a000[567])\)/i.exec(raw)?.[1]
   const isVramOom = /^Out of VRAM\b/i.test(raw)
-  if (/internal VODKA error|0xc0000409/i.test(raw) && !isVramOom) {
+  if (/internal Shake error|0xc0000409/i.test(raw) && !isVramOom) {
     return { text: raw, actions: [{ label: 'Open Logs Folder', action: 'open-logs' }] }
   }
   const missingFixes = setupChecks.filter(isBulkSetupFix)
@@ -659,7 +659,7 @@ function getPageTitleHtml(): string {
   if (tab !== 'Play') return esc(t(tab))
   if (process?.active && process.kind === 'play') return tx('Playing')
   if (process?.active && process.kind === 'shaders') return esc(t('Prepare Shaders'))
-  if (!ready) return tx('Set up VODKA')
+  if (!ready) return tx('Set up Shake')
   return esc(t('Ready to play'))
 }
 
@@ -668,7 +668,7 @@ function getTopbarSubtitle(): string {
     case 'Play':
       return ready
         ? t('Changes save automatically')
-        : t('Select the game folder and vodka.exe.')
+        : t('Select the game folder and shake.exe.')
     case 'Setup':
       return t('Check your PC for common problems.')
     case 'Settings':
@@ -1067,7 +1067,7 @@ function renderFirstRunSetup(): string {
         <li class="setup-step ${step2Done ? 'done' : step1Done ? 'now' : ''}">
           <span class="step-num">${step2Done ? icons.check : '2'}</span>
           <div class="step-copy">
-            <strong>${tx('Locate vodka.exe')}</strong>
+            <strong>${tx('Locate shake.exe')}</strong>
             <small class="${pathStates.larpExe.state === 'error' ? 'bad' : ''}">${esc(
               step2Done ? config.paths.larpExe : pathStates.larpExe.state === 'error' ? backendText(pathStates.larpExe.detail) : t('Found automatically when placed beside the launcher'),
             )}</small>
@@ -2481,7 +2481,7 @@ function renderRuntimes(): string {
             </article>`
         })
         .join('')
-    : `<div class="empty-state">${runtimeLoading ? t('Verifying local runtime SHA-256 digests…') : t('Configure vodka.exe first to inspect runtimes.')}</div>`
+    : `<div class="empty-state">${runtimeLoading ? t('Verifying local runtime SHA-256 digests…') : t('Configure shake.exe first to inspect runtimes.')}</div>`
 
   return `
     <div class="runtimes-stack">
@@ -2495,7 +2495,7 @@ function renderRuntimes(): string {
             </span>
           </div>
           <div class="runtimes-dir">
-            <span class="runtimes-dir-text" title="${esc(root || t('Not configured'))}">${esc(root || t('Configure vodka.exe to set runtime directory'))}</span>
+            <span class="runtimes-dir-text" title="${esc(root || t('Not configured'))}">${esc(root || t('Configure shake.exe to set runtime directory'))}</span>
             ${root ? `<button type="button" class="btn sm icon-only ghost" data-action="copy-runtime-dir" title="${tx('Copy runtime folder path')}" aria-label="${tx('Copy runtime folder path')}">${icons.copy}</button>` : ''}
           </div>
         </div>
@@ -3488,7 +3488,7 @@ function renderSaves(): string {
         <div class="runtimes-summary-top">
           <span class="card-title">${tx('Coming from LarpCity?')}</span>
         </div>
-        <p class="runtime-detail">${tx('Bring your story saves over. Your current VODKA saves are backed up first, never deleted.')}</p>
+        <p class="runtime-detail">${tx('Bring your story saves over. Your current Shake saves are backed up first, never deleted.')}</p>
       </div>
       <div class="runtimes-top-actions">
         <button type="button" class="btn sm" data-action="saves-browse">${icons.folder}<span>${tx('Pick folder')}</span></button>
@@ -3759,14 +3759,14 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
 }
 
 /* ============================================================================
- * Auto-Updater (GitHub Releases, git.gtahub.st mirror)
+ * Auto-Updater (GitHub Releases; off in builds without a release repository)
  * ============================================================================ */
 
 function drawUpdateUi(): void {
   const version = boot?.appVersion || '0.2.0'
   const railBtn = el<HTMLButtonElement>('rail-update-btn')
   if (railBtn) {
-    railBtn.disabled = updateChecking || updateInstalling
+    railBtn.disabled = updateChecking || updateInstalling || !boot?.updates
     railBtn.classList.toggle('has-update', Boolean(updateInfo?.updateAvailable))
     if (updateInstalling) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Updating…')}</span>`
@@ -3774,10 +3774,10 @@ function drawUpdateUi(): void {
       railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Checking…')}</span>`
     } else if (updateInfo?.updateAvailable) {
       railBtn.innerHTML = `<span class="dot live"></span><span class="rail-update-label">${tx('Update v{0}', updateInfo.latestVersion)}</span>`
-      railBtn.title = t('VODKA v{0} is available — click to install', updateInfo.latestVersion)
+      railBtn.title = t('Shake v{0} is available — click to install', updateInfo.latestVersion)
     } else {
-      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span><span class="rail-update-label">${tx('Check updates')}</span>`
-      railBtn.title = t('VODKA v{0} — check for updates (GitHub, mirror git.gtahub.st)', version)
+      railBtn.innerHTML = `<span class="rail-update-ver">v${esc(version)}</span>${boot?.updates ? `<span class="rail-update-label">${tx('Check updates')}</span>` : ''}`
+      railBtn.title = boot?.updates ? t('Check updates') : `Shake v${version}`
     }
   }
 
@@ -3817,7 +3817,7 @@ function drawUpdateUi(): void {
     banner.innerHTML = `
       <div class="update-banner-head">
         <div class="update-banner-copy">
-          <strong>${tx('VODKA v{0} is available', updateInfo.latestVersion)}</strong>
+          <strong>${tx('Shake v{0} is available', updateInfo.latestVersion)}</strong>
           <small>${tx('Installed v{0}{1} · Verified with SHA-256 from {2}', updateInfo.currentVersion, sizeText, updateInfo.source ?? 'GitHub')}</small>
         </div>
         <div class="update-banner-actions">
@@ -3831,7 +3831,7 @@ function drawUpdateUi(): void {
 }
 
 async function checkForUpdates(manual: boolean): Promise<void> {
-  if (updateChecking || updateInstalling) return
+  if (!boot?.updates || updateChecking || updateInstalling) return
   if (manual && updateInfo?.updateAvailable && updateDismissed) {
     updateDismissed = false
     drawUpdateUi()
@@ -3845,7 +3845,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
     if (info.updateAvailable) {
       updateDismissed = false
     } else if (manual) {
-      setNotice(t('VODKA v{0} is up to date.', info.currentVersion))
+      setNotice(t('Shake v{0} is up to date.', info.currentVersion))
     }
   } catch (error) {
     if (manual) setNotice(error, true)
@@ -3858,7 +3858,7 @@ async function checkForUpdates(manual: boolean): Promise<void> {
 async function installUpdate(): Promise<void> {
   if (updateInstalling) return
   if (isBusyProcess()) {
-    setNotice(t('Stop VODKA before installing an update.'), true)
+    setNotice(t('Stop Shake before installing an update.'), true)
     return
   }
   if (runtimeBusy) {
@@ -4263,7 +4263,7 @@ function wireEvents(): void {
  * space. Design size 1040x700 = 100 %. A fixed scale can be picked in Appearance.
  * ============================================================================ */
 
-const UI_SCALE_KEY = 'vodka.uiScale'
+const UI_SCALE_KEY = 'shake.uiScale'
 const UI_SCALE_CHOICES: [string, string][] = [
   ['auto', 'Auto'],
   ['0.9', '90%'],
@@ -4351,9 +4351,8 @@ function mountShell(): void {
 
       <div class="shell">
         <aside class="rail" aria-label="${tx('Launcher navigation')}">
-          <div class="wordmark" data-tauri-drag-region aria-label="VODKA by skuza">
-            <span class="wordmark-name" data-tauri-drag-region>VODKA</span>
-            <span class="wordmark-by" data-tauri-drag-region>${tx('by skuza')}</span>
+          <div class="wordmark" data-tauri-drag-region aria-label="Shake">
+            <span class="wordmark-name" data-tauri-drag-region>Shake</span>
           </div>
           <nav class="rail-nav" role="tablist" aria-orientation="vertical" aria-label="${tx('Primary views')}">
             ${TABS.map(
@@ -4371,17 +4370,7 @@ function mountShell(): void {
             ).join('')}
           </nav>
           <div class="rail-footer">
-            <div class="rail-links">
-              <button type="button" class="rail-link fluxer" data-action="open-link" data-link="fluxer" title="${tx('Join the VODKA server on Fluxer')}">
-                <span class="rail-link-icon">${icons.chat}</span>
-                <span class="rail-link-text"><strong>${tx('Join Fluxer')}</strong><small>${tx('VODKA community')}</small></span>
-              </button>
-              <button type="button" class="rail-link kofi" data-action="open-link" data-link="kofi" title="${tx('Support VODKA on Ko-fi')}">
-                <span class="rail-link-icon">${icons.kofi}</span>
-                <span class="rail-link-text"><strong>${tx('Support VODKA')}</strong><small>${tx('Buy me a Ko-fi')}</small></span>
-              </button>
-            </div>
-            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check for updates (GitHub, mirror git.gtahub.st)')}">
+            <button type="button" class="rail-update-btn" id="rail-update-btn" data-action="check-update" title="${tx('Check updates')}">
               <span class="rail-update-ver">v0.2.0</span>
               <span class="rail-update-label">${tx('Check updates')}</span>
             </button>
@@ -4395,7 +4384,7 @@ function mountShell(): void {
                 <h1 class="page-title" id="topbar-title">${tx('Play')}</h1>
                 <p class="page-meta" id="topbar-meta"></p>
               </header>
-              <div class="update-banner" id="update-banner" role="region" aria-label="${tx('VODKA update')}" hidden></div>
+              <div class="update-banner" id="update-banner" role="region" aria-label="${tx('Shake update')}" hidden></div>
               <div class="notice" id="notice" role="status" hidden></div>
               <div id="pane" role="tabpanel"></div>
             </div>
@@ -4539,8 +4528,8 @@ async function main(): Promise<void> {
   // First start: open PC Setup once so new users see the recommended fixes.
   let setupSeen = true
   try {
-    setupSeen = localStorage.getItem('vodka.setupSeen') === '1'
-    localStorage.setItem('vodka.setupSeen', '1')
+    setupSeen = localStorage.getItem('shake.setupSeen') === '1'
+    localStorage.setItem('shake.setupSeen', '1')
   } catch {
     // No storage: skip the first-run jump.
   }

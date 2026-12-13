@@ -363,6 +363,130 @@ fn every_rebound_stride_table_lives_until_the_list_is_released() {
     }
 }
 
+/// Root SRVs of a table's constant views ([`State::direct_constants`]), read by a shader on the card: the
+/// title's bytes as they stand when the list is submitted, zeros past a view shorter than what the
+/// shader reads, zeros for the null view and for an entry nothing was written to.
+#[cfg(test)]
+#[test]
+#[ignore = "requires D3D12; a real view heap and list, no title"]
+fn root_views_of_constants_read_the_titles_bytes() {
+    use larp_shader::emit::{DirectConstant, SLOT_DIRECT_BASE};
+    use windows::Win32::Graphics::Direct3D12::*;
+    use windows::core::{Interface, s};
+    const READ: usize = 512;
+    #[repr(C, align(65536))]
+    struct Title([u32; 16384]);
+    let mut title = Box::new(Title([0; 16384]));
+    for (i, w) in title.0.iter_mut().enumerate() {
+        *w = 0x5EED_0000 + i as u32;
+    }
+    let at = title.0.as_ptr() as u64;
+
+    // A view heap of the title's with constant views at entries 0 to 3 of a table that begins at slot 2.
+    let mut out: This = std::ptr::null_mut();
+    let desc = [0u32, 32, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+    let iid = ID3D12DescriptorHeap::IID;
+    let hr = crate::descriptor::create_heap(
+        std::ptr::null_mut(),
+        desc.as_ptr().cast(),
+        std::ptr::from_ref(&iid).cast(),
+        &mut out,
+    );
+    assert!(hr >= 0 && !out.is_null(), "{hr:#x}");
+    let heap = crate::descriptor::heap(out);
+    let table = heap.handle(2).unwrap();
+    let write = |entry: u64, address: u64, size: u32| {
+        let desc = [address as u32, (address >> 32) as u32, size, 0];
+        crate::descriptor::create_cbv(std::ptr::null_mut(), &desc, table + entry * 32);
+    };
+    write(0, at, READ as u32);
+    write(1, at + 4096, 16);
+    write(2, 0, 0);
+    write(3, at + 8192, READ as u32);
+
+    let host = crate::host::host().unwrap();
+    let list = host.new_list().unwrap();
+    let mut state = Box::<State>::default();
+    state.set_heaps(&[out]);
+    state.set_table_noted(true, 1, table, None);
+    let view = |entry: u32| DirectConstant { root_slot: SLOT_DIRECT_BASE, table_param: 1, entry, end: READ as u32 };
+    let found: Vec<Option<u64>> = (0..5).map(|k| state.direct_constants(&list, true, view(k))).collect();
+    assert!(found[0].is_some() && found[1].is_some() && found[3].is_some(), "{found:x?}");
+    assert_eq!((found[2], found[4]), (None, None), "the null view, and an entry nothing was written to");
+    // Found once for the list.
+    assert_eq!(state.direct_constants(&list, true, view(0)), found[0]);
+    assert!(found.iter().flatten().all(|gpu| gpu % 16 == 0));
+
+    // A shader that copies what each reads.
+    let code = crate::host::compile(
+        "ByteAddressBuffer from : register(t0); RWByteAddressBuffer to : register(u0); cbuffer C : register(b0) { uint at; };\n\
+         [numthreads(128, 1, 1)] void main(uint i : SV_GroupIndex) { to.Store(at + i * 4, from.Load(i * 4)); }",
+        s!("main"),
+        s!("cs_5_0"),
+    )
+    .unwrap();
+    let (back, data) = host.shared_buffer(crate::hostmem::Pool::ReadBack, (5 * READ) as u64).unwrap();
+    // SAFETY (all of it): objects of the host device, alive until the list has run and was waited for.
+    unsafe {
+        let root = |kind| D3D12_ROOT_PARAMETER {
+            ParameterType: kind,
+            Anonymous: D3D12_ROOT_PARAMETER_0 { Descriptor: D3D12_ROOT_DESCRIPTOR { ShaderRegister: 0, RegisterSpace: 0 } },
+            ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+        };
+        let params = [
+            root(D3D12_ROOT_PARAMETER_TYPE_SRV),
+            root(D3D12_ROOT_PARAMETER_TYPE_UAV),
+            D3D12_ROOT_PARAMETER {
+                ParameterType: D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                Anonymous: D3D12_ROOT_PARAMETER_0 {
+                    Constants: D3D12_ROOT_CONSTANTS { ShaderRegister: 0, RegisterSpace: 0, Num32BitValues: 1 },
+                },
+                ShaderVisibility: D3D12_SHADER_VISIBILITY_ALL,
+            },
+        ];
+        let desc = D3D12_ROOT_SIGNATURE_DESC { NumParameters: 3, pParameters: params.as_ptr(), ..Default::default() };
+        let mut blob = None;
+        D3D12SerializeRootSignature(&desc, D3D_ROOT_SIGNATURE_VERSION_1, &mut blob, None).unwrap();
+        let blob = blob.unwrap();
+        let bytes = std::slice::from_raw_parts(blob.GetBufferPointer().cast::<u8>(), blob.GetBufferSize());
+        let signature: ID3D12RootSignature = host.device.CreateRootSignature(0, bytes).unwrap();
+        let pipeline: ID3D12PipelineState = host
+            .device
+            .CreateComputePipelineState(&D3D12_COMPUTE_PIPELINE_STATE_DESC {
+                pRootSignature: std::mem::transmute_copy(&signature),
+                CS: D3D12_SHADER_BYTECODE { pShaderBytecode: code.as_ptr().cast(), BytecodeLength: code.len() },
+                ..Default::default()
+            })
+            .unwrap();
+        // Not what any view reads: a word the shader left shows as this.
+        std::ptr::write_bytes(data, 0xEE, 5 * READ);
+        list.list.SetComputeRootSignature(&signature);
+        list.list.SetPipelineState(&pipeline);
+        for (k, gpu) in found.iter().enumerate() {
+            list.list.SetComputeRootShaderResourceView(0, gpu.or_else(crate::shadow::zeros).unwrap());
+            list.list.SetComputeRootUnorderedAccessView(1, back.GetGPUVirtualAddress());
+            list.list.SetComputeRoot32BitConstants(2, 1, std::ptr::from_ref(&((k * READ) as u32)).cast(), 0);
+            list.list.Dispatch(1, 1, 1);
+        }
+        // What the title writes before it submits the list is what the shader reads.
+        std::ptr::write_volatile((at as *mut u32).add(2048 + 5), 0xAB);
+        list.note_gpu_work();
+        list.close();
+        host.execute(&[&list]);
+        host.device.GetDeviceRemovedReason().unwrap();
+        let read = |k: usize, i: usize| data.add(k * READ + 4 * i).cast::<u32>().read_volatile();
+        for i in 0..READ / 4 {
+            let seed = |first: usize| 0x5EED_0000 + (first + i) as u32;
+            assert_eq!(read(0, i), seed(0), "view 0, dword {i}");
+            assert_eq!(read(1, i), if i < 4 { seed(1024) } else { 0 }, "a view of 16 bytes, dword {i}");
+            assert_eq!(read(2, i), 0, "the null view, dword {i}");
+            assert_eq!(read(3, i), if i == 5 { 0xAB } else { seed(2048) }, "view 3, dword {i}");
+            assert_eq!(read(4, i), 0, "no view, dword {i}");
+        }
+    }
+    drop(title);
+}
+
 /// What one title list has set, and what its host list was last given.
 #[derive(Default)]
 pub(crate) struct State {
@@ -521,6 +645,8 @@ pub(crate) struct State {
     scratch: Scratch,
     /// Host copies the list's draws found by address ([`Memo`]).
     memo: Memo,
+    /// Where the host list's root SRVs of table constant views read ([`DirectMemo`]).
+    direct: DirectMemo,
     /// What the host list's vertex buffers and its index buffer were recorded
     /// from ([`InputKey`]); none: the next draw that reads them records them.
     input_vertex: Option<InputKey>,
@@ -1794,7 +1920,7 @@ fn piece_constants(list: &HostList, address: u64, size: u32) -> Option<Constants
     if !crate::host::read_title(from as *const u8, into) {
         return None;
     }
-    Some(Constants::At(buffer.to_owned(), offset))
+    Some(Constants::Copied(buffer.to_owned(), offset))
 }
 
 /// Where a draw reads the constants of a table's constant view
@@ -1805,7 +1931,13 @@ enum Constants {
     InHeap(u32),
     /// At this byte of a buffer of the host's, on 256 bytes with room for
     /// the view: a raw view is made of them at a slot of the list's own.
-    At(ID3D12Resource, u64),
+    /// `true`: the bytes are on the card (a host copy), which title memory
+    /// may not have yet; `false`: filled on the CPU.
+    At(ID3D12Resource, u64, bool),
+    /// A point-in-list snapshot (`HostList::card_constants_at` or
+    /// [`piece_constants`]): a later point of the list may write the memory
+    /// and read other bytes, so [`DirectMemo`] keeps it only until a write.
+    Copied(ID3D12Resource, u64),
 }
 
 /// Where a table's constant view of `size` bytes at `address` reads its
@@ -1871,7 +2003,7 @@ fn table_constants(
             && let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(256))
         {
             hold_fed_once(fed_held, list, shadow, address, u64::from(size), Who::TableCbv);
-            return Some(Constants::At(shadow.buffer.clone(), offset));
+            return Some(Constants::At(shadow.buffer.clone(), offset, true));
         }
         #[cfg(feature = "diagnostics")]
         drawstat::add(drawstat::CONSTANTS_NOT_VIEWED, 1);
@@ -1908,7 +2040,7 @@ fn table_constants(
             "no room for the view in the host buffer"
         } else if let Some(offset) = shadow.offset_in(address).filter(|at| at.is_multiple_of(256)) {
             inc_card_constants(which);
-            return Some(Constants::At(shadow.buffer.clone(), offset));
+            return Some(Constants::At(shadow.buffer.clone(), offset, true));
         } else {
             "not on 256 bytes of the host buffer's own bytes"
         };
@@ -1946,7 +2078,7 @@ fn table_constants(
                 );
             }
         }
-        list.card_constants_at(shadow, address, u64::from(size)).map(|(buffer, at)| Constants::At(buffer, at))
+        list.card_constants_at(shadow, address, u64::from(size)).map(|(buffer, at)| Constants::Copied(buffer, at))
     };
     if crate::host::late()
         && crate::host::flights_write(address as usize, address as usize + size as usize)
@@ -1971,7 +2103,152 @@ fn table_constants(
     list.defer_fill(to, address as *const u8, size as usize, crate::host::StepFrom::FillTable);
     #[cfg(feature = "diagnostics")]
     drawstat::add(drawstat::CONSTANTS_FILLED, 1);
-    Some(Constants::At(buffer.to_owned(), offset))
+    Some(Constants::At(buffer.to_owned(), offset, false))
+}
+
+/// The bytes at `offset` of a buffer `width` long that a table's constant view's
+/// root SRV may read in place: for a view of `filled` bytes, what its raw view in
+/// a list read (`raw_at`, each source holds them on 256 bytes); for one read through
+/// the heap view (`None`), on to the buffer's end, as that view reads.
+fn constants_in_place(width: u64, offset: u64, filled: Option<u32>) -> u64 {
+    let room = width.saturating_sub(offset);
+    filled.map_or(room, |size| room.min(u64::from(size).next_multiple_of(256)))
+}
+
+/// The title bytes (address, size) a root SRV of a table's constant entry reads
+/// that holds `view`, for a shader reading `end` bytes: a constant view's, or a
+/// buffer view's from its first element, as a list's raw read of its slot read
+/// them (`list_entry`), no more than `end`. None for a view of another kind.
+fn direct_bytes(view: &View, end: u32) -> Option<(u64, u32)> {
+    match *view {
+        View::Constant(address, size) => Some((address, size)),
+        _ => crate::descriptor::host::buffer_range(view).map(|(address, len)| (address, len.min(u64::from(end)) as u32)),
+    }
+}
+
+/// Where a host list's root SRVs of table constant views read
+/// ([`State::direct_constants`]), by (address, size, end): resolved once per
+/// list refresh epoch (`HostList::refresh_key`, as `Seen` is). A copy made on
+/// the card holds the bytes as the list stood: kept only until the list
+/// records something that may write memory (`HostList::card_writes`).
+#[derive(Default)]
+struct DirectMemo {
+    list: (u64, u64),
+    at: crate::host::FastMap<(u64, u32, u32), Option<u64>>,
+    writes: u64,
+    copies: crate::host::FastMap<(u64, u32, u32), Option<u64>>,
+}
+
+impl DirectMemo {
+    /// The most answers either map keeps: a long list of distinct views cannot grow them past it.
+    const MOST: usize = 2048;
+
+    /// What `list` (its refresh key), at `writes` writes, resolved `key` to, if it did.
+    fn get(&mut self, list: (u64, u64), writes: u64, key: (u64, u32, u32)) -> Option<Option<u64>> {
+        if self.list != list {
+            self.list = list;
+            self.at.clear();
+            self.copies.clear();
+        }
+        if self.writes != writes {
+            self.writes = writes;
+            self.copies.clear();
+        }
+        self.at.get(&key).or_else(|| self.copies.get(&key)).copied()
+    }
+
+    fn put(&mut self, key: (u64, u32, u32), gpu: Option<u64>, copy: bool) {
+        let map = if copy { &mut self.copies } else { &mut self.at };
+        // Full: found again as a miss is, so forgetting changes no answer.
+        if map.len() >= Self::MOST {
+            map.clear();
+        }
+        map.insert(key, gpu);
+    }
+}
+
+/// A root SRV of a table's constant view reads in place what the view's raw
+/// view in a list read (`raw_at`): its size rounded up to 256 bytes, within
+/// the buffer; past those, zeros.
+#[test]
+fn direct_constants_read_in_place_what_a_list_read() {
+    // 16 bytes of view, a shader reading 512: past 256 the list read zeros.
+    assert_eq!(constants_in_place(1 << 20, 0, Some(16)), 256);
+    assert_eq!(constants_in_place(1 << 20, 4096, Some(300)), 512);
+    // The buffer's end comes first.
+    assert_eq!(constants_in_place(4096 + 100, 4096, Some(300)), 100);
+    assert_eq!(constants_in_place(4096, 8192, Some(300)), 0);
+    // The heap view reads on to the buffer's end.
+    assert_eq!(constants_in_place(1 << 20, 4096, None), (1 << 20) - 4096);
+    assert_eq!(constants_in_place(4096, 8192, None), 0);
+}
+
+/// A root SRV of a table's constant entry reads a constant view's bytes, or a
+/// buffer view's from its first element as a list's raw read of its slot did,
+/// no more than the shader reads; nothing for a view of another kind.
+#[test]
+fn direct_constants_read_a_buffer_view_at_a_constant_entry_raw() {
+    assert_eq!(direct_bytes(&View::Constant(0x2000, 512), 48), Some((0x2000, 512)));
+    // A raw view of title memory at 0x10000, from element 4 (16 bytes in), 64 elements.
+    let mut desc = [0u32; 16];
+    desc[1] = D3D12_SRV_DIMENSION_BUFFER.0 as u32;
+    (desc[4], desc[6], desc[8]) = (4, 64, D3D12_BUFFER_SRV_FLAG_RAW.0 as u32);
+    desc[10] = 0x10000;
+    let mut resource = [0u32; 14];
+    resource[0] = 1;
+    let view = View::Placed(false, resource, desc);
+    assert_eq!(direct_bytes(&view, 48), Some((0x10010, 48)));
+    assert_eq!(direct_bytes(&view, 1024), Some((0x10010, 256)));
+    assert_eq!(direct_bytes(&View::Sampler([0; 13]), 48), None);
+}
+
+/// A root SRV of a table's constant view is resolved once per host list
+/// refresh epoch (`HostList::refresh_key`), and again for another list, after
+/// the list's reset (a fresh id), or once its refreshes were emptied (a title
+/// copy, deferred work: bytes it read may have moved).
+#[test]
+fn direct_constants_resolve_once_per_host_list() {
+    let mut memo = DirectMemo::default();
+    let key = (0x2000, 512, 48);
+    assert_eq!(memo.get((7, 0), 0, key), None);
+    memo.put(key, Some(0xA000), false);
+    assert_eq!(memo.get((7, 0), 0, key), Some(Some(0xA000)));
+    assert_eq!(memo.get((7, 0), 0, (0x2000, 512, 64)), None);
+    memo.put((0x3000, 16, 16), None, false);
+    assert_eq!(memo.get((7, 0), 0, (0x3000, 16, 16)), Some(None));
+    assert_eq!(memo.get((8, 0), 0, key), None);
+    assert_eq!(memo.get((7, 0), 0, key), None);
+    // The same list at a new refresh epoch resolves again.
+    memo.put(key, Some(0xA000), false);
+    assert_eq!(memo.get((7, 1), 0, key), None);
+    memo.put(key, Some(0xB000), false);
+    assert_eq!(memo.get((7, 1), 0, key), Some(Some(0xB000)));
+}
+
+/// A copy on the card is kept until the list writes; what is read in place stays.
+#[test]
+fn direct_copies_are_made_again_after_a_write() {
+    let mut memo = DirectMemo::default();
+    let (copy, place) = ((0x2000, 512, 48), (0x3000, 512, 48));
+    assert_eq!(memo.get((7, 0), 3, copy), None);
+    memo.put(copy, Some(0xA000), true);
+    memo.put(place, Some(0xB000), false);
+    assert_eq!(memo.get((7, 0), 3, copy), Some(Some(0xA000)));
+    assert_eq!(memo.get((7, 0), 4, copy), None);
+    assert_eq!(memo.get((7, 0), 4, place), Some(Some(0xB000)));
+}
+
+/// Distinct views of a long list do not grow the memo past its cap.
+#[test]
+fn direct_constants_keep_no_more_than_their_cap() {
+    let mut memo = DirectMemo::default();
+    for i in 0..100_000u64 {
+        let key = (i * 256, 16, 48);
+        assert_eq!(memo.get((7, 0), 0, key), None);
+        memo.put(key, Some(i), i % 2 == 0);
+        assert_eq!(memo.get((7, 0), 0, key), Some(Some(i)));
+        assert!(memo.at.len() <= DirectMemo::MOST && memo.copies.len() <= DirectMemo::MOST);
+    }
 }
 
 /// Diagnostics: the hash of the program of `pipeline` translated as `t`.
@@ -2850,6 +3127,7 @@ impl State {
             part,
             scratch,
             memo,
+            direct,
             input_vertex,
             input_index,
             input_copies,
@@ -2933,6 +3211,9 @@ impl State {
         *part = 0;
         scratch.clear();
         memo.clear();
+        direct.list = (0, 0);
+        direct.at.clear();
+        direct.copies.clear();
         *input_vertex = None;
         *input_index = None;
         input_copies.clear();
@@ -4152,6 +4433,20 @@ impl State {
                         }
                         continue;
                     }
+                    if srv && larp_shader::emit::is_direct_constant_slot(slot) {
+                        // Ours: the constants of a table's constant view the shader reads at
+                        // fixed offsets (`larp_shader::emit::DirectConstant`); none, the buffer
+                        // of zeros, for the null view or no view.
+                        let gpu = plan
+                            .direct
+                            .iter()
+                            .find(|d| d.root_slot == slot)
+                            .and_then(|&d| self.direct_constants(list, compute, d));
+                        if !root_srv_at(&mut self.sent, list, gpu, param, compute) {
+                            return false;
+                        }
+                        continue;
+                    }
                     if srv && slot == larp_shader::emit::SLOT_STRIDES {
                         // Ours, not the title's: the shader picks buffers
                         // from the view heap by an index it computes.
@@ -4262,6 +4557,13 @@ impl State {
         if CAST_USE.with_borrow(|c| c.both) {
             crate::formatviews::both_ways(&p.name);
         }
+        // What this draw's shaders store, a later read may see: copies made before are stale then.
+        if p.stages.iter().any(|s| {
+            let t = s.translated();
+            t.stores || t.stores_images
+        }) {
+            list.note_card_write();
+        }
         true
     }
 
@@ -4343,6 +4645,124 @@ impl State {
         // SAFETY: an open list; the slot is in the bound view heap.
         unsafe { self.sent.set(list, compute, param, Arg::Table, handle.ptr) };
         true
+    }
+
+    /// Where root SRV `d` of a stage reads its table's constant entry
+    /// (`larp_shader::emit::DirectConstant`): the bytes a table's list would
+    /// read there ([`direct_bytes`], [`table_constants`]), `d.end` bytes
+    /// readable, found once per host list refresh epoch ([`DirectMemo`]); none (the buffer of
+    /// zeros) for no view, the null view, a view of no buffer, or no memory for
+    /// the bytes (said once).
+    fn direct_constants(&mut self, list: &HostList, compute: bool, d: larp_shader::emit::DirectConstant) -> Option<u64> {
+        #[cfg(feature = "diagnostics")]
+        use crate::descriptor::host::drawstat;
+        let Some(&Root::Table(table)) = self.roots_ref(compute).get(usize::from(d.table_param)) else {
+            return None;
+        };
+        // The entry as a table's list finds it (`stage_lists`, `list_entry`): in the bound
+        // view heap, before its end.
+        let heap = match self.heaps[0] {
+            0 => return None,
+            h => crate::descriptor::heap(h as This),
+        };
+        let host = heap.host()?;
+        heap.index(table)?;
+        if d.entry >= entries_in(heap, table) {
+            return None;
+        }
+        let view = crate::descriptor::view(table + u64::from(d.entry) * 32)?;
+        // Diagnostics: another view's record at an entry read as constants (`list_entry`).
+        #[cfg(feature = "diagnostics")]
+        drawstat::add(drawstat::CONSTANTS_OTHER_RECORD, u64::from(!matches!(view, View::Constant(..))));
+        let Some((address, size)) = direct_bytes(&view, d.end) else {
+            once!("table constant view: its root SRV's entry holds a view of no buffer, it reads zeros");
+            return None;
+        };
+        if address == 0 || size == 0 {
+            #[cfg(feature = "diagnostics")]
+            drawstat::add(drawstat::CONSTANTS_NULL, 1);
+            return None;
+        }
+        let key = (address, size, d.end);
+        if let Some(gpu) = self.direct.get(list.refresh_key(), list.card_writes(), key) {
+            return gpu;
+        }
+        let at = table_constants(list, host, &mut self.memo, &mut self.fed_held, address, size);
+        let found = at.and_then(|at| self.direct_place(list, d, at, address, size));
+        let Some((gpu, copy)) = found else {
+            once!("table constant view: no memory for its root SRV's bytes, it reads zeros");
+            return None;
+        };
+        self.direct.put(key, Some(gpu), copy);
+        Some(gpu)
+    }
+
+    /// [`Self::direct_constants`]'s place of `size` bytes at `address`, read at `at`,
+    /// and whether they are a copy of them as the list stands.
+    fn direct_place(
+        &mut self,
+        list: &HostList,
+        d: larp_shader::emit::DirectConstant,
+        at: Constants,
+        address: u64,
+        size: u32,
+    ) -> Option<(u64, bool)> {
+        let (buffer, offset, filled, card, copy) = match at {
+            Constants::InHeap(units) => {
+                #[cfg(feature = "diagnostics")]
+                {
+                    list.heap_constants(address, size, self.pipeline);
+                    // As a list's heap view entry is (`crate::constcheck::read_past`).
+                    let pipeline = self.pipeline;
+                    crate::constcheck::read_past((pipeline, d.table_param, d.entry * 8), address, size, d.end, 0, || {
+                        crate::pipeline::host_pipeline(pipeline as This)
+                            .and_then(|p| p.stages.iter().find(|s| s.plan.direct.contains(&d)).map(|s| s.shader.hash.to_string()))
+                            .unwrap_or_else(|| "?".to_owned())
+                    });
+                }
+                // (The heap view is a raw view of the card buffer from its start.)
+                (crate::heapfeed::card_buffer()?.0, u64::from(units) * 16, None, false, false)
+            }
+            Constants::At(buffer, offset, card) => (buffer, offset, Some(size), card, false),
+            Constants::Copied(buffer, offset) => (buffer, offset, Some(size), true, true),
+        };
+        let end = u64::from(d.end);
+        // SAFETY: a live buffer.
+        let (width, gpu) = unsafe { (buffer.GetDesc().Width, buffer.GetGPUVirtualAddress()) };
+        if end <= constants_in_place(width, offset, filled) {
+            return Some((gpu + offset, copy));
+        }
+        // Read past those, of bytes on the card: the view's copied there, then zeros.
+        if card {
+            once!("table constant view: its root SRV is read past its bytes on the card, they are copied with zeros after");
+            let padded = self
+                .memo
+                .find(address, u64::from(size), Asker::Constants)
+                .and_then(|shadow| list.card_constants_padded(&shadow, address, u64::from(size).min(end), end));
+            return match padded {
+                Some((buffer, at)) => {
+                    // SAFETY: a live buffer.
+                    Some((unsafe { buffer.GetGPUVirtualAddress() } + at, true))
+                }
+                // shortcut: the list's copy buffer is full. In place, the bytes past the view
+                // are the buffer's, not zeros: better than no constants at all.
+                None => {
+                    once!("table constant view: no room to copy what its root SRV reads past its bytes, they are the buffer's");
+                    (offset + end <= width).then_some((gpu + offset, copy))
+                }
+            };
+        }
+        // Read past those: its bytes, then zeros, in the list's scratch memory, filled from
+        // title memory as `table_constants` fills at the last (the heap view's come here
+        // only past their buffer's end).
+        // shortcut: the bytes between the view's size and its 256-byte rounding read zeros
+        // here, the buffer's bytes in a list; fill them too if a title is found to read there.
+        once!("table constant view: its root SRV is read past what a list read in place, it is copied");
+        let (gpu, to) = list.scratch(end)?;
+        // SAFETY: `end` bytes of the list's scratch memory, which it holds until its reset.
+        unsafe { std::ptr::write_bytes(to, 0, end as usize) };
+        list.defer_fill(to, address as *const u8, u64::from(size).min(end) as usize, crate::host::StepFrom::FillTable);
+        Some((gpu, false))
     }
 
     /// The host address a root SRV at `address` is bound at
@@ -5126,7 +5546,7 @@ impl State {
         let mut base: Vec<(String, u64, Option<u64>, Host)> = Vec::new();
         for (views, what) in [(&stage.root_cbvs, "cbv"), (&stage.root_srvs, "srv"), (&stage.root_uavs, "uav")] {
             for &(slot, _) in views {
-                if slot >= larp_shader::emit::sites::SLOT_RTAS {
+                if slot >= larp_shader::emit::sites::SLOT_RTAS || larp_shader::emit::is_direct_constant_slot(slot) {
                     continue;
                 }
                 let name = format!("root{slot} {what}");
@@ -5595,7 +6015,7 @@ impl State {
             }
             for (views, what) in [(&stage.root_cbvs, "cbv"), (&stage.root_srvs, "srv"), (&stage.root_uavs, "uav (written)")] {
                 for &(slot, _) in views {
-                    if slot >= larp_shader::emit::sites::SLOT_RTAS {
+                    if slot >= larp_shader::emit::sites::SLOT_RTAS || larp_shader::emit::is_direct_constant_slot(slot) {
                         continue;
                     }
                     match self.roots_ref(compute).get(usize::from(slot)) {
@@ -7258,7 +7678,7 @@ impl State {
                     }
                     constants(larp_shader::emit::CONSTANTS_IN_HEAP | units)
                 }
-                Some(Constants::At(buffer, offset)) => {
+                Some(Constants::At(buffer, offset, _) | Constants::Copied(buffer, offset)) => {
                     let index = self.single(heap_key, host)?;
                     // (With the room a constant buffer view of them had:
                     // each source holds them on 256 bytes.)

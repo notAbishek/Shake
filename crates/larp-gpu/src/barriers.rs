@@ -59,6 +59,15 @@
 //!   the twin to the depth texture ([`Read::twins`]). The entry's sync
 //!   and access are also passed as a global barrier, which orders the
 //!   twin's writes and reads: the texture barrier does not name the twin.
+//! - A discard into UNORDERED_ACCESS of a target that shares the alias
+//!   pool's memory ([`crate::resource::HostTexture::wiped`]) is split in two
+//!   around a clear ([`Texture::around_clear`], [`HostList::wipe`]). The
+//!   title's compute passes write such a texture where the screen has water
+//!   alone, and what stretches it to the screen reads past that: with memory
+//!   of its own the texture holds its last frame there, in the pool the
+//!   bytes of another resource, red, green or blue lines along everything
+//!   that stands before water (larpcity/larp#1816 and #5320; the cause found
+//!   and first mended by mattebad, with copies of zeros).
 //! - Everything else, the subresource range and the flags, is the title's.
 //!
 //! What the layer records of its own on a title texture outside these: at
@@ -106,6 +115,7 @@ pub(crate) const SYNC_ALL_SHADING: u32 = 0x1000;
 // D3D12_BARRIER_ACCESS bits.
 pub(crate) const ACCESS_COMMON: u32 = 0;
 pub(crate) const ACCESS_UNORDERED_ACCESS: u32 = 0x10;
+const ACCESS_RENDER_TARGET: u32 = 0x8;
 const ACCESS_DEPTH_STENCIL_WRITE: u32 = 0x20;
 pub(crate) const ACCESS_SHADER_RESOURCE: u32 = 0x80;
 pub(crate) const ACCESS_INDIRECT_ARGUMENT: u32 = 0x200;
@@ -676,6 +686,12 @@ pub(crate) struct Read {
     /// texture what the twin holds ahead of the second (not where the
     /// other layout is UNDEFINED: nothing is held).
     twins: Vec<(bool, usize, std::sync::Arc<crate::resource::Twin>, [u32; 6])>,
+    /// The places in `textures` of the entries that discard a target of the
+    /// alias pool into unordered access: each is recorded in two halves
+    /// around a clear (`behind`: the second halves, kept between calls for
+    /// its memory).
+    wipes: Vec<usize>,
+    behind: Vec<Texture>,
     /// Texture entries whose texture has no host texture (the host refused
     /// it): not passed.
     refused: u32,
@@ -706,6 +722,7 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
     read.copies.clear();
     read.says.clear();
     read.twins.clear();
+    read.wipes.clear();
     read.refused = 0;
     #[cfg(feature = "diagnostics")]
     {
@@ -794,9 +811,46 @@ pub(crate) fn read(count: u32, groups: *const u8, read: &mut Read) {
 /// the layout transition.
 const BARRIER_FLAG_DISCARD: u32 = 1;
 
+/// The (mip, slice) pairs a barrier's range `sub` names in a texture of one
+/// plane with `mips` mips and `slices` slices.
+pub(crate) fn named(sub: [u32; 6], mips: u32, slices: u32) -> impl Iterator<Item = (u32, u32)> {
+    let (mips_at, slices_at) = match sub {
+        [ALL_SUBRESOURCES, 0, ..] => (0..mips, 0..slices),
+        [index, 0, ..] => (index % mips..index % mips + 1, index / mips..(index / mips + 1).min(slices)),
+        [mip, count, slice, deep, ..] => (mip..mip.saturating_add(count).min(mips), slice..slice.saturating_add(deep).min(slices)),
+    };
+    slices_at.flat_map(move |slice| mips_at.clone().map(move |mip| (mip, slice)))
+}
+
+/// The unordered access layout for the direct queue alone.
+const LAYOUT_DIRECT_UNORDERED_ACCESS: u32 = 20;
+
 impl Texture {
     fn discards_contents(&self) -> bool {
         self.flags & BARRIER_FLAG_DISCARD != 0 || self.layout.contains(&LAYOUT_UNDEFINED)
+    }
+
+    /// Whether it hands shaders a texture whose contents it has just thrown
+    /// away, at one point of the list (no half of a split barrier).
+    fn discards_to_shaders(&self) -> bool {
+        self.flags & BARRIER_FLAG_DISCARD != 0
+            && matches!(self.layout[1], LAYOUT_UNORDERED_ACCESS | LAYOUT_DIRECT_UNORDERED_ACCESS)
+            && self.sync.iter().all(|s| s & SYNC_SPLIT == 0)
+    }
+
+    /// Splits it in two around a clear of the texture as a render target:
+    /// it now ends where a clear writes the texture (the discard stays with
+    /// it), and the barrier returned goes on from there to where it ended.
+    fn around_clear(&mut self) -> Texture {
+        let behind = Texture {
+            sync: [SYNC_RENDER_TARGET, self.sync[1]],
+            access: [ACCESS_RENDER_TARGET, self.access[1]],
+            layout: [LAYOUT_RENDER_TARGET, self.layout[1]],
+            flags: 0,
+            ..*self
+        };
+        (self.sync[1], self.access[1], self.layout[1]) = (SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET, LAYOUT_RENDER_TARGET);
+        behind
     }
 }
 
@@ -1060,6 +1114,7 @@ impl Read {
         let depth_unordered = crate::resource::depth_and_unordered(resource);
         let [before, after] = [0, 1].map(|i| side(r.layout[i], r.access[i], r.sync[i], depth_unordered));
         let resource = copy.texture.as_raw();
+        let wiped = copy.wiped();
         let at = match self.copies.iter().position(|c| std::sync::Arc::ptr_eq(c, &copy)) {
             Some(at) => at,
             None => {
@@ -1080,14 +1135,18 @@ impl Read {
                 self.twins.push((into_twin, at, twin, r.sub));
             }
         }
-        self.textures.push(Texture {
+        let entry = Texture {
             sync: [before.2, after.2],
             access: [before.1, after.1],
             layout: [before.0, after.0],
             resource,
             sub: r.sub,
             flags: r.flags,
-        });
+        };
+        if wiped && entry.discards_to_shaders() {
+            self.wipes.push(self.textures.len());
+        }
+        self.textures.push(entry);
         self.says.push((at, written_layout(r.layout[1])));
     }
 
@@ -1526,6 +1585,12 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         read.widen();
         read.host_access();
         dedup_globals(&mut read.kept);
+        // A texture the call names twice is recorded as the title has it, and
+        // a compute list clears no target.
+        let textures = &read.textures;
+        read.wipes.retain(|&at| {
+            !list.compute && textures.iter().filter(|t| t.resource == textures[at].resource).count() == 1
+        });
         #[cfg(feature = "diagnostics")]
         list.note_op(|| {
             let recorded = if read.kept.is_empty() && read.textures.is_empty() {
@@ -1557,13 +1622,28 @@ pub(crate) fn title_groups(list: &HostList, count: u32, groups: *const u8) -> bo
         if !(read.kept.is_empty() && read.textures.is_empty()) {
             #[cfg(feature = "diagnostics")]
             crate::passes::by(stats::SITE_TITLE);
-            if read.twins.is_empty() {
+            if !read.wipes.is_empty() {
+                list.note_gpu_work();
+            } else if read.twins.is_empty() {
                 list.note_barriers(&read.kept, &read.textures);
             } else {
                 list.note_gpu_barrier_work();
             }
             list.bump_indirect_epoch();
+            // (Until here the entries stood as the title's: what the list was
+            // told above.)
+            read.behind.clear();
+            for &at in &read.wipes {
+                let behind = read.textures[at].around_clear();
+                read.behind.push(behind);
+            }
             record(&list.list7, &read.kept, &read.textures);
+            if !read.wipes.is_empty() {
+                for &at in &read.wipes {
+                    list.wipe(&read.copies[read.says[at].0], read.textures[at].sub);
+                }
+                record(&list.list7, &[], &read.behind);
+            }
             #[cfg(feature = "diagnostics")]
             recorded(list, stats::SITE_TITLE);
         }
@@ -2133,6 +2213,203 @@ pub(crate) mod stats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_discard_into_unordered_access_is_cleared() {
+        let discard = Texture {
+            sync: [SYNC_NONE, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_NO_ACCESS, ACCESS_UNORDERED_ACCESS],
+            layout: [LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS],
+            resource: std::ptr::null_mut(),
+            sub: WHOLE,
+            flags: BARRIER_FLAG_DISCARD,
+        };
+        assert!(discard.discards_to_shaders());
+        // Without the flag the texture keeps what it holds; a target is
+        // drawn or cleared by the title; a split barrier is two entries.
+        assert!(!Texture { flags: 0, ..discard }.discards_to_shaders());
+        assert!(!Texture { layout: [LAYOUT_UNDEFINED, LAYOUT_RENDER_TARGET], ..discard }.discards_to_shaders());
+        assert!(!Texture { sync: [SYNC_NONE, SYNC_SPLIT | SYNC_COMPUTE_SHADING], ..discard }.discards_to_shaders());
+    }
+
+    #[test]
+    fn a_discard_split_around_a_clear_ends_where_the_title_said() {
+        let title = Texture {
+            sync: [SYNC_ALL, SYNC_COMPUTE_SHADING],
+            access: [ACCESS_NO_ACCESS, ACCESS_UNORDERED_ACCESS],
+            layout: [LAYOUT_UNDEFINED, LAYOUT_UNORDERED_ACCESS],
+            resource: std::ptr::null_mut(),
+            sub: [2, 1, 0, 1, 0, 1],
+            flags: BARRIER_FLAG_DISCARD,
+        };
+        let mut first = title;
+        let behind = first.around_clear();
+        // The contents are thrown away once, ahead of the clear.
+        assert_eq!((first.layout, first.flags), ([LAYOUT_UNDEFINED, LAYOUT_RENDER_TARGET], BARRIER_FLAG_DISCARD));
+        assert_eq!((first.sync, first.access), ([SYNC_ALL, SYNC_RENDER_TARGET], [ACCESS_NO_ACCESS, ACCESS_RENDER_TARGET]));
+        assert_eq!((behind.layout, behind.flags), ([LAYOUT_RENDER_TARGET, LAYOUT_UNORDERED_ACCESS], 0));
+        assert_eq!(
+            (behind.sync, behind.access),
+            ([SYNC_RENDER_TARGET, SYNC_COMPUTE_SHADING], [ACCESS_RENDER_TARGET, ACCESS_UNORDERED_ACCESS])
+        );
+        assert_eq!((first.sub, behind.sub), (title.sub, title.sub));
+    }
+
+    /// Two textures over one set of tiles, as the alias pool has them: one is
+    /// filled, the other discarded into unordered access and read with
+    /// nothing written. As the title's barrier has it the reader finds the
+    /// first one's bytes; split around a clear it finds zeros.
+    #[test]
+    #[ignore = "requires a D3D12 device with tiled resources and enhanced barriers"]
+    fn a_shared_target_reads_zero_where_nothing_was_written() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        use windows::core::Interface;
+        const SIZE: [u32; 2] = [960, 540];
+        const TILE: u64 = 64 << 10;
+        let device = &crate::host::host().unwrap().device;
+        let device10: ID3D12Device10 = device.cast().unwrap();
+        let heap_of = |kind| D3D12_HEAP_PROPERTIES { Type: kind, ..Default::default() };
+        // SAFETY (the whole test): objects of this device, alive to its end;
+        // the one submission is waited for before they go.
+        unsafe {
+            let queue: ID3D12CommandQueue = device.CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC::default()).unwrap();
+            let allocator: ID3D12CommandAllocator = device.CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT).unwrap();
+            let heap: ID3D12Heap = {
+                let mut heap = None;
+                let desc = D3D12_HEAP_DESC { SizeInBytes: 512 * TILE, Properties: heap_of(D3D12_HEAP_TYPE_DEFAULT), ..Default::default() };
+                device.CreateHeap(&desc, &mut heap).unwrap();
+                heap.unwrap()
+            };
+            let tiled = |format| {
+                let desc = crate::poolheap::reserved_desc(&D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                    Width: u64::from(SIZE[0]),
+                    Height: SIZE[1],
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    Format: format,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Flags: D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET | D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                    ..Default::default()
+                });
+                let mut made: Option<ID3D12Resource> = None;
+                device10
+                    .CreateReservedResource2(&desc, D3D12_BARRIER_LAYOUT_COMMON, None, None::<&ID3D12ProtectedResourceSession>, None, &mut made)
+                    .unwrap();
+                let made = made.unwrap();
+                let mut tiles = 0;
+                device.GetResourceTiling(&made, Some(&mut tiles), None, None, None, 0, std::ptr::null_mut());
+                assert!(tiles > 0 && tiles <= 512, "{tiles} tiles");
+                queue.UpdateTileMappings(&made, 1, None, None, &heap, 1, None, Some(&0), Some(&tiles), D3D12_TILE_MAPPING_FLAG_NONE);
+                made
+            };
+            let before = tiled(DXGI_FORMAT_R16G16B16A16_FLOAT);
+            let water = [tiled(DXGI_FORMAT_R11G11B10_FLOAT), tiled(DXGI_FORMAT_R11G11B10_FLOAT)];
+            let pitch = (SIZE[0] * 4).next_multiple_of(256);
+            let back = [0, 1].map(|_| {
+                let mut made: Option<ID3D12Resource> = None;
+                let desc = D3D12_RESOURCE_DESC {
+                    Dimension: D3D12_RESOURCE_DIMENSION_BUFFER,
+                    Width: u64::from(pitch * SIZE[1]),
+                    Height: 1,
+                    DepthOrArraySize: 1,
+                    MipLevels: 1,
+                    SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+                    Layout: D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    ..Default::default()
+                };
+                let heap = heap_of(D3D12_HEAP_TYPE_READBACK);
+                device.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &desc, D3D12_RESOURCE_STATE_COPY_DEST, None, &mut made).unwrap();
+                made.unwrap()
+            });
+            let views: ID3D12DescriptorHeap = device
+                .CreateDescriptorHeap(&D3D12_DESCRIPTOR_HEAP_DESC { Type: D3D12_DESCRIPTOR_HEAP_TYPE_RTV, NumDescriptors: 1, ..Default::default() })
+                .unwrap();
+            let view = views.GetCPUDescriptorHandleForHeapStart();
+            let list: ID3D12GraphicsCommandList = device.CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None).unwrap();
+            let list7: ID3D12GraphicsCommandList7 = list.cast().unwrap();
+            let entry = |resource: &ID3D12Resource, from: (u32, u32), to: (u32, u32, u32), flags| Texture {
+                sync: [SYNC_ALL, to.0],
+                access: [from.0, to.1],
+                layout: [from.1, to.2],
+                resource: resource.as_raw(),
+                sub: WHOLE,
+                flags,
+            };
+            let gone = (ACCESS_NO_ACCESS, LAYOUT_UNDEFINED);
+            let unordered = (SYNC_COMPUTE_SHADING, ACCESS_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS);
+            for (split, (water, back)) in water.iter().zip(&back).enumerate() {
+                let target = (SYNC_RENDER_TARGET, ACCESS_RENDER_TARGET, LAYOUT_RENDER_TARGET);
+                record(&list7, &[], &[entry(&before, gone, target, BARRIER_FLAG_DISCARD)]);
+                device.CreateRenderTargetView(&before, None, view);
+                list.ClearRenderTargetView(view, &[3.0, 0.5, 0.25, 1.0], None);
+                // The title's entry, as it is and around a clear.
+                let mut title = entry(water, gone, unordered, BARRIER_FLAG_DISCARD);
+                assert!(title.discards_to_shaders());
+                if split == 1 {
+                    let behind = title.around_clear();
+                    record(&list7, &[], &[title]);
+                    device.CreateRenderTargetView(water, None, view);
+                    list.ClearRenderTargetView(view, &[0.0; 4], None);
+                    record(&list7, &[], &[behind]);
+                } else {
+                    record(&list7, &[], &[title]);
+                }
+                let read = (SYNC_COPY, ACCESS_COPY_SOURCE, LAYOUT_COPY_SOURCE);
+                record(&list7, &[], &[entry(water, (ACCESS_UNORDERED_ACCESS, LAYOUT_UNORDERED_ACCESS), read, 0)]);
+                let from = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(water),
+                    Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 { SubresourceIndex: 0 },
+                };
+                let to = D3D12_TEXTURE_COPY_LOCATION {
+                    pResource: std::mem::transmute_copy(back),
+                    Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                        PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                            Offset: 0,
+                            Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                                Format: DXGI_FORMAT_R11G11B10_FLOAT,
+                                Width: SIZE[0],
+                                Height: SIZE[1],
+                                Depth: 1,
+                                RowPitch: pitch,
+                            },
+                        },
+                    },
+                };
+                list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+            }
+            list.Close().unwrap();
+            queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            queue.Signal(&fence, 1).unwrap();
+            fence.SetEventOnCompletion(1, Default::default()).unwrap();
+            device.GetDeviceRemovedReason().unwrap();
+            let left = back.map(|back| {
+                let mut at = std::ptr::null_mut();
+                back.Map(0, None, Some(&mut at)).unwrap();
+                let words = std::slice::from_raw_parts(at.cast::<u32>(), (pitch / 4 * SIZE[1]) as usize);
+                let left = words.chunks((pitch / 4) as usize).flat_map(|row| &row[..SIZE[0] as usize]).filter(|w| **w != 0).count();
+                back.Unmap(0, None);
+                left
+            });
+            println!("pixels that show the other texture: {} as the title has it, {} around a clear", left[0], left[1]);
+            assert_eq!(left[1], 0);
+        }
+    }
+
+    #[test]
+    fn a_range_names_its_mips_and_slices_and_none_past_the_texture() {
+        let of = |sub| named(sub, 3, 2).collect::<Vec<_>>();
+        assert_eq!(of(WHOLE), [(0, 0), (1, 0), (2, 0), (0, 1), (1, 1), (2, 1)]);
+        assert_eq!(of([4, 0, 0, 0, 0, 0]), [(1, 1)]);
+        assert_eq!(of([1, 2, 0, 1, 0, 1]), [(1, 0), (2, 0)]);
+        assert_eq!(of([2, 5, 1, 9, 0, 1]), [(2, 1)]);
+        assert!(of([9, 0, 0, 0, 0, 0]).is_empty());
+        assert_eq!(named(WHOLE, 1, 1).collect::<Vec<_>>(), [(0, 0)]);
+    }
 
     #[test]
     fn only_discard_or_undefined_layout_invalidates_twin_contents_at_a_barrier() {

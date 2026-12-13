@@ -16,40 +16,21 @@ use zip::ZipArchive;
 
 use crate::{config::Config, process};
 
-pub const REPO: &str = "skuza-oss/vodka";
+/// The GitHub `owner/name` Shake's releases are published under, given at
+/// build time (`SHAKE_UPDATE_REPO`). A build without it never looks for
+/// updates: Shake must not fetch another project's releases over itself.
+const REPO: Option<&str> = option_env!("SHAKE_UPDATE_REPO");
 
-/// Where releases are published. GitHub is asked first; the mirror on
-/// git.gtahub.st (Forgejo, same release JSON shape) is used when GitHub
-/// cannot be reached or its download fails.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    GitHub,
-    Mirror,
+/// Whether this build knows where its releases are.
+pub fn enabled() -> bool {
+    repo().is_some()
 }
 
-impl Source {
-    fn name(self) -> &'static str {
-        match self {
-            Source::GitHub => "GitHub",
-            Source::Mirror => "git.gtahub.st",
-        }
-    }
-
-    fn latest_api(self) -> String {
-        match self {
-            Source::GitHub => format!("https://api.github.com/repos/{REPO}/releases/latest"),
-            Source::Mirror => "https://git.gtahub.st/api/v1/repos/skuza/vodka/releases/latest".to_owned(),
-        }
-    }
-
-    fn latest_page(self) -> String {
-        match self {
-            Source::GitHub => format!("https://github.com/{REPO}/releases/latest"),
-            Source::Mirror => "https://git.gtahub.st/skuza/vodka/releases/latest".to_owned(),
-        }
-    }
+fn repo() -> Option<&'static str> {
+    REPO.filter(|r| !r.is_empty())
 }
-pub const ASSET_NAME: &str = "vodka-win64.zip";
+
+pub const ASSET_NAME: &str = "shake-win64.zip";
 pub const CHECKSUMS_NAME: &str = "SHA256SUMS.txt";
 pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -68,7 +49,7 @@ pub struct UpdateInfo {
     pub asset_url: Option<String>,
     pub asset_size: Option<u64>,
     pub checksums_url: Option<String>,
-    /// Which release host this came from ("GitHub" or "git.gtahub.st").
+    /// Which release host this came from.
     pub source: String,
 }
 
@@ -243,7 +224,6 @@ fn allowed_update_url(url: &str) -> bool {
             | "objects.githubusercontent.com"
             | "release-assets.githubusercontent.com"
             | "uploads.github.com"
-            | "git.gtahub.st"
     )
 }
 
@@ -251,7 +231,7 @@ fn http_client(timeout: Duration) -> Result<Client> {
     Client::builder()
         .connect_timeout(Duration::from_secs(15))
         .timeout(timeout)
-        .user_agent(format!("VODKA-Launcher/{CURRENT_VERSION}"))
+        .user_agent(format!("SHAKE-Launcher/{CURRENT_VERSION}"))
         .build()
         .context("Creating HTTP client for updater")
 }
@@ -277,29 +257,19 @@ fn append_suffix(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// The latest release, from GitHub or, when GitHub fails, from the mirror.
+/// The latest release on GitHub.
 pub fn check() -> Result<UpdateInfo> {
-    match check_source(Source::GitHub) {
-        Ok(info) => Ok(info),
-        Err(github) => check_source(Source::Mirror).map_err(|mirror| {
-            anyhow!("Could not check for updates. GitHub: {github:#}. git.gtahub.st: {mirror:#}")
-        }),
-    }
-}
-
-fn check_source(source: Source) -> Result<UpdateInfo> {
-    let url = source.latest_api();
+    let repo = repo().context("This build has no update source. Build a newer Shake to update it.")?;
+    let name = "GitHub";
+    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let client = http_client(Duration::from_secs(20))?;
-    let mut request = client.get(&url).header("Accept", "application/json");
-    if source == Source::GitHub {
-        request = request
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", "2022-11-28");
-    }
-    let name = source.name();
+    let request = client
+        .get(&url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28");
     let response = request
         .send()
-        .with_context(|| format!("Checking {name} for VODKA updates"))?;
+        .with_context(|| format!("Checking {name} for Shake updates"))?;
     ensure!(
         response.status().is_success(),
         "{name} returned HTTP {}",
@@ -335,7 +305,7 @@ fn check_source(source: Source) -> Result<UpdateInfo> {
             release.name
         },
         release_url: if release.html_url.is_empty() {
-            source.latest_page()
+            format!("https://github.com/{repo}/releases/latest")
         } else {
             release.html_url
         },
@@ -368,7 +338,7 @@ fn download_verified_zip(
     let asset_url = info
         .asset_url
         .as_deref()
-        .context("Release is missing vodka-win64.zip")?;
+        .context("Release is missing shake-win64.zip")?;
     ensure!(
         allowed_update_url(asset_url),
         "Refusing download from an unknown host"
@@ -406,14 +376,14 @@ fn download_verified_zip(
     emit_progress(
         app,
         "downloading",
-        format!("Downloading VODKA v{}…", info.latest_version),
+        format!("Downloading Shake v{}…", info.latest_version),
         0,
         info.asset_size,
     );
     let mut response = client
         .get(asset_url)
         .send()
-        .context("Downloading vodka-win64.zip")?;
+        .context("Downloading shake-win64.zip")?;
     ensure!(
         response.status().is_success(),
         "Update download returned HTTP {}",
@@ -450,7 +420,7 @@ fn download_verified_zip(
             emit_progress(
                 app,
                 "downloading",
-                format!("Downloading VODKA v{}…", info.latest_version),
+                format!("Downloading Shake v{}…", info.latest_version),
                 downloaded,
                 total,
             );
@@ -476,7 +446,7 @@ fn download_verified_zip(
     Ok(temp)
 }
 
-/// Relative path allowed to be extracted from a VODKA release archive.
+/// Relative path allowed to be extracted from a Shake release archive.
 /// Never touches `data/`, `cache/`, runtime DLL folders, `launcher-config.json`, or game files.
 fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let normalized = raw.replace('\\', "/");
@@ -497,11 +467,11 @@ fn allowed_release_entry(raw: &str) -> Option<PathBuf> {
     let second = iter.next();
     match (first, second) {
         (
-            "vodka.exe" | "larp.exe" | "vodka-launcher.exe" | "LICENSE" | "README.md"
+            "shake.exe" | "larp.exe" | "shake-launcher.exe" | "LICENSE" | "README.md"
             | "CHANGELOG.md",
             None,
         ) => Some(clean),
-        ("scripts" | "licenses" | "shader-replace", Some(_)) => Some(clean),
+        ("scripts" | "licenses" | "shader-replace" | "shader-replace-fast", Some(_)) => Some(clean),
         _ => None,
     }
 }
@@ -525,7 +495,7 @@ fn write_atomic_file(dest: &Path, bytes: &[u8]) -> Result<()> {
             if dest.exists() {
                 fs::remove_file(dest).with_context(|| {
                     format!(
-                        "Could not replace {} — close VODKA / the game before updating",
+                        "Could not replace {} — close Shake / the game before updating",
                         dest.display()
                     )
                 })?;
@@ -574,13 +544,13 @@ fn self_replace_executable(current_exe: &Path, new_bytes: &[u8]) -> Result<()> {
 }
 
 /// Extract validated payload entries from `archive_file` into `install_dir`.
-/// Returns any new `vodka-launcher.exe` bytes separately so the caller can perform
-/// self-replacement only after every non-launcher file (including `vodka.exe`) succeeds.
+/// Returns any new `shake-launcher.exe` bytes separately so the caller can perform
+/// self-replacement only after every non-launcher file (including `shake.exe`) succeeds.
 fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u8>>, bool)> {
     let mut archive = ZipArchive::new(archive_file).context("Opening downloaded ZIP archive")?;
     let mut entries: Vec<(PathBuf, Vec<u8>)> = Vec::new();
     let mut launcher_bytes: Option<Vec<u8>> = None;
-    let mut installed_vodka_exe = false;
+    let mut installed_shake_exe = false;
 
     for i in 0..archive.len() {
         let mut member = archive.by_index(i).context("Reading ZIP entry")?;
@@ -606,31 +576,31 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
             "Archive member {} exceeded size limit",
             rel.display()
         );
-        if rel == Path::new("vodka.exe") || rel == Path::new("larp.exe") || rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new("shake.exe") || rel == Path::new("larp.exe") || rel == Path::new("shake-launcher.exe") {
             ensure!(!bytes.is_empty(), "Empty executable in update: {}", rel.display());
         }
-        if rel == Path::new("vodka-launcher.exe") {
+        if rel == Path::new("shake-launcher.exe") {
             launcher_bytes = Some(bytes);
         } else {
-            if rel == Path::new("vodka.exe") {
-                installed_vodka_exe = true;
+            if rel == Path::new("shake.exe") {
+                installed_shake_exe = true;
             }
             entries.push((rel, bytes));
         }
     }
 
     ensure!(
-        installed_vodka_exe || entries.iter().any(|(path, _)| path == Path::new("larp.exe")),
+        installed_shake_exe || entries.iter().any(|(path, _)| path == Path::new("larp.exe")),
         "Downloaded release archive is missing the core executable"
     );
     ensure!(
-        !installed_vodka_exe || launcher_bytes.is_some(),
-        "Downloaded VODKA release is missing vodka-launcher.exe"
+        !installed_shake_exe || launcher_bytes.is_some(),
+        "Downloaded Shake release is missing shake-launcher.exe"
     );
 
-    // Replace vodka.exe first so if an external game process holds a lock we abort cleanly
+    // Replace shake.exe first so if an external game process holds a lock we abort cleanly
     // before touching shader-replace/ or the launcher executable.
-    let core = if installed_vodka_exe { "vodka.exe" } else { "larp.exe" };
+    let core = if installed_shake_exe { "shake.exe" } else { "larp.exe" };
     entries.sort_by_key(|(rel, _)| rel != Path::new(core));
 
     // Track shipped shader-replace/ files so retired .dxil/.views files left over from
@@ -663,14 +633,14 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
         }
     }
 
-    Ok((launcher_bytes, installed_vodka_exe))
+    Ok((launcher_bytes, installed_shake_exe))
 }
 
-/// Download, SHA-256 verify, extract, self-replace, and relaunch VODKA from the latest GitHub Release.
+/// Download, SHA-256 verify, extract, self-replace, and relaunch Shake from the latest GitHub Release.
 pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Result<UpdateInfo> {
     let info = check()?;
     if !info.update_available {
-        bail!("VODKA v{} is already up to date", info.current_version);
+        bail!("Shake v{} is already up to date", info.current_version);
     }
 
     let current_exe = std::env::current_exe().context("Locating current launcher executable")?;
@@ -679,54 +649,38 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
             .parent()
             .map(Path::to_owned)
             .or_else(|| current_exe.parent().map(Path::to_owned))
-            .context("Could not determine VODKA install directory")?
+            .context("Could not determine Shake install directory")?
     } else {
         current_exe
             .parent()
             .map(Path::to_owned)
-            .context("Could not determine VODKA install directory")?
+            .context("Could not determine Shake install directory")?
     };
 
     let client = http_client(Duration::from_secs(300))?;
-    let temp = match download_verified_zip(app, &client, &info, &install_dir) {
-        Ok(temp) => temp,
-        // GitHub answered the check but the download failed: take the same
-        // version from the mirror, verified against the mirror's checksums.
-        Err(github) if info.source == Source::GitHub.name() => {
-            let mirror = check_source(Source::Mirror).map_err(|e| {
-                anyhow!("Download from GitHub failed ({github:#}); the mirror could not be reached either ({e:#})")
-            })?;
-            ensure!(
-                mirror.latest_version == info.latest_version,
-                "Download from GitHub failed ({github:#}); the mirror does not have v{} yet",
-                info.latest_version
-            );
-            download_verified_zip(app, &client, &mirror, &install_dir)?
-        }
-        Err(error) => return Err(error),
-    };
+    let temp = download_verified_zip(app, &client, &info, &install_dir)?;
 
     emit_progress(
         app,
         "installing",
-        format!("Installing VODKA v{}…", info.latest_version),
+        format!("Installing Shake v{}…", info.latest_version),
         0,
         None,
     );
     let archive_file = temp.reopen().context("Reopening downloaded update archive")?;
-    let (launcher_bytes, installed_vodka_exe) = apply_archive(archive_file, &install_dir)?;
+    let (launcher_bytes, installed_shake_exe) = apply_archive(archive_file, &install_dir)?;
     drop(temp);
 
-    // Migrate saved launcher-config.json from legacy larp.exe -> vodka.exe if applicable.
-    if installed_vodka_exe {
+    // Migrate saved launcher-config.json from legacy larp.exe -> shake.exe if applicable.
+    if installed_shake_exe {
         if let Ok(mut cfg) = Config::load(base) {
             if crate::config::migrate_core_exe(&mut cfg.paths, Some(&install_dir)) {
                 let _ = cfg.save(base);
             }
         }
-        // Best-effort cleanup of stale larp.exe when vodka.exe is now installed alongside it.
+        // Best-effort cleanup of stale larp.exe when shake.exe is now installed alongside it.
         let legacy = install_dir.join("larp.exe");
-        if legacy.is_file() && install_dir.join("vodka.exe").is_file() {
+        if legacy.is_file() && install_dir.join("shake.exe").is_file() {
             let _ = fs::remove_file(&legacy);
         }
     }
@@ -734,7 +688,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     let mut relaunch_target = current_exe.clone();
     if let Some(new_launcher) = launcher_bytes {
         self_replace_executable(&current_exe, &new_launcher)?;
-        let canonical_launcher = install_dir.join("vodka-launcher.exe");
+        let canonical_launcher = install_dir.join("shake-launcher.exe");
         if canonical_launcher != current_exe {
             let _ = write_atomic_file(&canonical_launcher, &new_launcher);
             relaunch_target = canonical_launcher;
@@ -744,7 +698,7 @@ pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Res
     emit_progress(
         app,
         "restarting",
-        format!("Updated to v{} — restarting VODKA…", info.latest_version),
+        format!("Updated to v{} — restarting Shake…", info.latest_version),
         0,
         None,
     );
@@ -826,11 +780,11 @@ mod tests {
     #[test]
     fn parses_sha256sums_lines() {
         let hash = "6d8e088e9e26c112fccf49f4655b974637f537947412da59fe8942ec71a720ae";
-        let text = format!("# release sums\n{hash}  vodka-win64.zip\n");
+        let text = format!("# release sums\n{hash}  shake-win64.zip\n");
         assert_eq!(parse_checksum(&text, ASSET_NAME).as_deref(), Some(hash));
-        let star = format!("{} *dist/vodka-win64.zip\n", hash.to_uppercase());
+        let star = format!("{} *dist/shake-win64.zip\n", hash.to_uppercase());
         assert_eq!(parse_checksum(&star, ASSET_NAME).as_deref(), Some(hash));
-        assert_eq!(parse_checksum("badhash  vodka-win64.zip", ASSET_NAME), None);
+        assert_eq!(parse_checksum("badhash  shake-win64.zip", ASSET_NAME), None);
     }
 
     #[test]
@@ -842,7 +796,7 @@ mod tests {
             (Some("new"), None),
         ] {
             let dir = tempfile::tempdir().unwrap();
-            let exe = dir.path().join("vodka.exe");
+            let exe = dir.path().join("shake.exe");
             let readme = dir.path().join("README.md");
             fs::write(&exe, b"installed").unwrap();
             fs::write(&readme, b"original").unwrap();
@@ -852,11 +806,11 @@ mod tests {
             writer.start_file("README.md", options).unwrap();
             writer.write_all(b"update").unwrap();
             if let Some(bytes) = launcher {
-                writer.start_file("vodka-launcher.exe", options).unwrap();
+                writer.start_file("shake-launcher.exe", options).unwrap();
                 writer.write_all(bytes.as_bytes()).unwrap();
             }
             if let Some(bytes) = core {
-                writer.start_file("vodka.exe", options).unwrap();
+                writer.start_file("shake.exe", options).unwrap();
                 writer.write_all(bytes.as_bytes()).unwrap();
             }
             assert!(apply_archive(writer.finish().unwrap(), dir.path()).is_err());
@@ -896,9 +850,9 @@ mod tests {
             let f = File::create(&zip_path).unwrap();
             let mut zw = zip::ZipWriter::new(f);
             let opts = SimpleFileOptions::default();
-            zw.start_file("vodka.exe", opts).unwrap();
-            zw.write_all(b"NEW-VODKA-CORE").unwrap();
-            zw.start_file("vodka-launcher.exe", opts).unwrap();
+            zw.start_file("shake.exe", opts).unwrap();
+            zw.write_all(b"NEW-SHAKE-CORE").unwrap();
+            zw.start_file("shake-launcher.exe", opts).unwrap();
             zw.write_all(b"NEW-LAUNCHER").unwrap();
             zw.start_file("shader-replace/0123456789abcdef.pixel.dxil", opts)
                 .unwrap();
@@ -911,11 +865,11 @@ mod tests {
             zw.finish().unwrap();
         }
 
-        let (launcher, installed_vodka) =
+        let (launcher, installed_shake) =
             apply_archive(File::open(&zip_path).unwrap(), dir.path()).unwrap();
-        assert!(installed_vodka);
+        assert!(installed_shake);
         assert_eq!(launcher.as_deref(), Some(b"NEW-LAUNCHER".as_slice()));
-        assert_eq!(fs::read(dir.path().join("vodka.exe")).unwrap(), b"NEW-VODKA-CORE");
+        assert_eq!(fs::read(dir.path().join("shake.exe")).unwrap(), b"NEW-SHAKE-CORE");
         assert_eq!(
             fs::read(dir.path().join("shader-replace/0123456789abcdef.pixel.dxil")).unwrap(),
             b"SHADER"
@@ -934,27 +888,13 @@ mod tests {
     #[test]
     fn allowed_github_hosts_rejects_untrusted_urls() {
         assert!(allowed_update_url(
-            "https://github.com/skuza-oss/vodka/releases/download/v0.2.0/vodka-win64.zip"
+            "https://github.com/example/shake/releases/download/v0.2.0/shake-win64.zip"
         ));
         assert!(allowed_update_url(
-            "https://objects.githubusercontent.com/abc/vodka-win64.zip"
+            "https://objects.githubusercontent.com/abc/shake-win64.zip"
         ));
-        assert!(!allowed_update_url("http://github.com/skuza-oss/vodka"));
-        assert!(allowed_update_url(
-            "https://git.gtahub.st/attachments/0b5a598c-ceb8-453a-b96b-795148bcf850"
-        ));
-        assert!(!allowed_update_url("https://git.gtahub.st.evil.example/x.zip"));
-        assert!(!allowed_update_url("https://evil.example.com/vodka-win64.zip"));
-    }
-
-    /// Network: `cargo test -- --ignored mirror_release_is_usable`.
-    #[test]
-    #[ignore]
-    fn mirror_release_is_usable() {
-        let info = check_source(Source::Mirror).expect("mirror answers");
-        assert_eq!(info.source, "git.gtahub.st");
-        assert!(info.asset_url.as_deref().is_some_and(allowed_update_url));
-        assert!(info.checksums_url.as_deref().is_some_and(allowed_update_url));
-        println!("mirror latest v{} {:?}", info.latest_version, info.asset_url);
+        assert!(!allowed_update_url("http://github.com/example/shake"));
+        assert!(!allowed_update_url("https://github.com.evil.example/x.zip"));
+        assert!(!allowed_update_url("https://evil.example.com/shake-win64.zip"));
     }
 }

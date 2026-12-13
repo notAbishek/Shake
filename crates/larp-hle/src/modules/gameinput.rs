@@ -46,6 +46,7 @@ pub(crate) fn f10_open() -> bool {
 mod script;
 mod sdl;
 mod stats;
+mod taps;
 
 /// The documented errors.
 pub const DEVICE_DISCONNECTED: HRESULT = 0x838A_0001_u32 as i32;
@@ -421,7 +422,8 @@ fn record_keys(mut keys: Vec<KeyState>) -> Vec<KeyState> {
 
 /// The settings menu's share of a poll (`crate::settings`): the actions
 /// held on the host's pads (joined) and keyboard. While the menu takes the
-/// input the title gets a pad at rest and no keys.
+/// input the title gets a pad at rest and no keys. A pad opens and closes
+/// the menu with View and Menu together, or both bumpers and View.
 fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState>) {
     use crate::settings as menu;
     // Virtual keys: F10, F7, the arrows, Enter, Escape, Tab, Page Up, Page Down.
@@ -453,15 +455,19 @@ fn menu_input(pad: PadState, mut keys: Vec<KeyState>) -> (PadState, Vec<KeyState
         .filter(|(vk, _)| keys.iter().any(|k| k.virtual_key == *vk))
         .fold(0, |all, (_, action)| all | action);
     held |= BUTTONS.iter().filter(|(bit, _)| pad.buttons & bit != 0).fold(0, |all, (_, action)| all | action);
+    // A pad's way to the menu (LarpCity #32).
+    const CHORDS: [u32; 2] = [VIEW | MENU, LEFT_SHOULDER | RIGHT_SHOULDER | VIEW];
+    if CHORDS.iter().any(|&chord| pad.buttons & chord == chord) {
+        held |= menu::TOGGLE;
+    }
     // The left stick as a d-pad.
     for (on, action) in [(pad.left_y > 0.5, menu::UP), (pad.left_y < -0.5, menu::DOWN), (pad.left_x < -0.5, menu::LEFT), (pad.left_x > 0.5, menu::RIGHT)] {
         if on {
             held |= action;
         }
     }
-    let anything = !keys.is_empty() || pad.pressed();
     let raw_vks: Vec<u8> = keys.iter().map(|k| k.virtual_key).collect();
-    let taken = menu::input_with_keys(held, anything, &raw_vks);
+    let taken = menu::input_with_keys(held, pad.buttons, &raw_vks);
     keys.retain(|key| key.virtual_key != 0x76);
     mnk::MENU_OPEN.store(taken, Ordering::Relaxed);
     mnk::update_pad_cursor(pad.pressed(), !raw_vks.is_empty());
@@ -701,6 +707,8 @@ struct State {
     pending: Vec<Event>,
     /// Device callbacks running now: token and thread.
     running: Vec<(u64, ThreadId)>,
+    /// The keyboard's and mouse's presses on the pad, until the title reads them.
+    taps: taps::Taps,
 }
 
 pub struct Hub {
@@ -752,6 +760,7 @@ impl Hub {
                 callbacks: Vec::new(),
                 pending: Vec::new(),
                 running: Vec::new(),
+                taps: taps::Taps::default(),
             }),
             returned: Condvar::new(),
         }));
@@ -927,6 +936,9 @@ impl State {
         if !pad.pressed() && (!keys.is_empty() || typed.pressed()) {
             note_input(LastInput::KeyboardMouse);
         }
+        // Every press the keyboard and mouse made waits for the title to read
+        // it: one shorter than a frame would otherwise never be seen.
+        let typed = self.taps.poll(typed, !holding && !mnk::menu_open(), now);
         self.update(devices, PAD, Some(Value::Pad(with_keys(pad, &typed))), now, &mut events);
         self.update(devices, KEYBOARD, Some(Value::Keys(keys)), now, &mut events);
         events
@@ -1059,7 +1071,7 @@ extern "system" fn current_reading(
 ) -> HRESULT {
     let hub = hub(this);
     stats::call(stats::Call::Current, hub.index(device));
-    let state = hub.state();
+    let mut state = hub.state();
     let newest = |i: usize| {
         state.slots[i]
             .history
@@ -1085,7 +1097,17 @@ extern "system" fn current_reading(
         "input: current reading"
     );
     counted(&state, hub.index(device), found, true);
-    hand(out, found)
+    let seen = found.and_then(|r| match r.value {
+        Value::Pad(pad) => Some(pad),
+        _ => None,
+    });
+    let result = hand(out, found);
+    if result == S_OK
+        && let Some(pad) = seen
+    {
+        state.taps.read(pad);
+    }
+    result
 }
 
 /// Counts what a reading call on `device` answers (`stats`).

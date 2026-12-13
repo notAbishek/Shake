@@ -112,6 +112,7 @@ pub mod rootsize;
 mod renderopt;
 mod rt;
 mod sampler;
+mod screen;
 pub mod shader_cache;
 pub mod shader_replace;
 pub mod sharpen;

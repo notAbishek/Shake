@@ -1176,6 +1176,13 @@ pub struct Hooks {
     pub post_frame_token: Option<Function>,
     pub fence_wait: Option<FenceWait>,
     pub global_tables: Option<GlobalTables>,
+    /// `postfx_update_q(object, bind)`, first called from the loading
+    /// screens' frame on the render thread, once the object exists: binds
+    /// the global blocks, whose tables are copied into frame heap 1. The
+    /// object and the frame heaps are made by two start jobs in no fixed
+    /// order; with the object first, the copy finds a heap of no size and
+    /// the title breaks (0x80000003 at +0x31F50).
+    pub loading_postfx: Option<Function>,
     pub descriptor_tables: Option<DescriptorTables>,
     pub wcheap: Option<WcHeapWrites>,
     pub upscaler_mode: Option<UpscalerMode>,
@@ -1508,6 +1515,8 @@ const HOOKS: &[Hooks] = &[Hooks {
         written: 0x765_1190,
         blocks: 62,
     }),
+    // `push rsi`, `push rdi`, `push rbx`, `sub rsp, 20h`.
+    loading_postfx: Some(Function { rva: 0x12_2190, entry: &[0x56, 0x57, 0x53, 0x48, 0x83, 0xEC, 0x20], rip_relative: &[] }),
     descriptor_tables: Some(DescriptorTables {
         // Each begins with eight pushes and the frame's allocation; the
         // first four pushes (r15, r14, r13, r12) are displaced.

@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.1.0 - First Shake build
+
+Based on VODKA 0.6.3. The entries below this one are VODKA's own.
+
+### Picture
+- Restored the exact arithmetic of 80 lighting, shadow, reflection and volumetric shaders. VODKA removed `precise` from them in its 0.3.0 work. Kept its faster builds as **Lighting precision: fast** (`shader_precision`, `LARP_SHADER_PRECISION`).
+- Ported from MiniXS: decal gradients at render widths that are not a multiple of 128, guards against values that are not numbers in the three volumetric shaders, screen-edge tiles, and rays of no length.
+- No more red or bright lines in water beside walls, posts and fences, on cards with less than 10 GB. The game clears nothing in the water's light targets and writes only their water tiles; where those targets share memory, the rest showed another image. They are now cleared where the game discards them. mattebad found the cause (LarpCity #1816, #5320). `LARP_ALIAS_WIPE=0` turns it off.
+- Far leaves and ground in sunlight are no longer taken for shadow at medium and low shadow quality on NVIDIA cards. The Series S profile uses medium. The game builds the coarse levels of its shadow map by sampling level 3 on the line between two texels. The console's sampler takes the texel after that line, NVIDIA's mostly the one before it, so on an RTX 4060 Laptop 98 of 100 texels of level 4 were wrong. A new program builds levels 4 to 7 from the exact texels (`shaders/replace/52a86f2c41d1882b.compute.hlsl`). aptenstudio found the cause (LarpCity #4426).
+- With frame generation, frames no longer tear on a laptop whose screen is wired to its other GPU, often the Intel one. Torn generated frames showed as lines through the bottom of the screen and through leaves. Presents there keep tearing off while frames are generated. `LARP_NO_TEARING=0` allows it again.
+- DLSS uses model K for Native, Quality and Balanced, and M for the Performance modes on RTX 40 and 50 cards. At Native on an RTX 4060 Laptop, K takes 1.4 ms a frame and M 4.3 ms. Jitter, motion scale and frame time that are not numbers no longer reach it.
+
+### Controls and settings
+- Ported from LarpCity: every keyboard and mouse press waits for the game to read it (`gameinput/taps.rs`). A click within one poll counts too.
+- A controller opens F10 with View + Menu or LB + RB + View. Input returns at most two seconds after the menu closes, and stick drift no longer holds it (LarpCity #1254).
+- A line of `bindings.ini` that does not parse falls back to its default. `bindings.ini` and `settings.ini` may be UTF-16, and `settings.ini` keeps inline comments and quoted values.
+
+### Speed and memory
+- Shaders read the constants of a table at a fixed place through root views, not a lookup through the table's list (LarpCity #3458 by egemego, from IdoSoIam's port, with AritoUser's and dekrom's review points). 21,467 of the 26,084 programs in a full translation use them. Three heavy programs as the translator makes them ran 5 to 7 % faster on an RTX 4060 Laptop, with the same picture. They are the sun shadow programs, which Shake replaces, so they stand in for the rest: the gain in play is not measured yet. Replaced programs keep the lists. The first start translates every shader again, about 2 minutes on an i7-13650HX, and builds the driver's pipelines again. `LARP_ROOT_VIEWS=0` turns it off.
+- Sun shadows take less than half the GPU time with the same picture. The program that shades every pixel is jstBRA's structured version (LarpCity #5603, by way of VODKA #939). The two that shade pairs of pixels, one of them for leaves and other see-through things, are new and built on it (`shaders/replace/sun_shadow_checkerboard.hlsli`). In a test scene at 1080p on an RTX 4060 Laptop they went from 8.0 to 1.4 ms, 3.9 to 1.5 ms and 5.7 to 1.9 ms.
+- LarpCity #4764: BCPack decoding, 1.8 times as fast for BC7 on an i7-13650HX.
+- LarpCity #5559, #5616 and the `monitorx`/`mwaitx` patches: console instructions Intel CPUs lack run natively after their first use.
+- LarpCity #4448, #5573, #6050 and #1162: no copy under the mip lock, command allocators stay with their thread, a 1 MiB scratch step, and no new card copies when the PC is short of RAM.
+- LarpCity #687, #4355 and #6202: the shader cache's file layer, changed to checksum each entry and never drop one.
+
+### Stability
+- LarpCity #4371, #5914, #4913, #3944, #5534, #5673 and #852: DirectStorage workers survive an error, read ranges are checked first, async work is tied to its call, physical map sizes are checked, audio memory outlives its readers, the frame pacer presents apart from submissions, and the fast GPU is picked.
+- Fixed an occasional crash a second into the start (`0x80000003` at `+0x31f50`), also reported for LarpCity and MiniXS. The title's loading frame could use its frame memory before another start job had laid it out.
+
+### Tried and left out
+- LarpCity #2233 (shader translation): no faster than VODKA's own version over 19,054 shaders.
+- LarpCity #5664 (heap pass): gives up VODKA's guard against stale buffers without a measurement.
+
+### Project
+- Own name, data folder, launcher identity and build ids. The updater stays off until a build names a release repository (`SHAKE_UPDATE_REPO`).
+
 ## 0.6.3 - First menu input and reflections
 
 - Fixed the first menu ignoring keyboard, mouse and controller input during startup compilation on supported builds. Thanks to the players who reported this in #756 and #781.

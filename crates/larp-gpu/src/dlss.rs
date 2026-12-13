@@ -417,6 +417,13 @@ const DLSS_AUTO_EXPOSURE: i32 = 1 << 6;
 /// `NVSDK_NGX_DLSS_Hint_Render_Preset_K`: the transformer model's default
 /// for DLAA, Quality and Balanced.
 const PRESET_K: u32 = 11;
+/// `NVSDK_NGX_DLSS_Hint_Render_Preset_M`: the second transformer model,
+/// made for Performance. It runs in FP8, which only Ada (RTX 40) and newer
+/// cards have units for; older ones run it several times slower.
+const PRESET_M: u32 = 13;
+/// The modes NGX takes a preset for, in the order of its hints below:
+/// DLAA, Quality, Balanced, Performance, Ultra Performance, Ultra Quality.
+const MODES: usize = 6;
 
 /// `NVSDK_NGX_SUCCEED`.
 pub(crate) fn succeeded(result: u32) -> bool {
@@ -584,7 +591,7 @@ pub(crate) struct Ngx {
     pub(crate) evaluate: EvaluateFeature,
     pub(crate) release: ReleaseFeature,
     pub(crate) layout: Layout,
-    preset: u32,
+    presets: [u32; MODES],
     negate_jitter: bool,
     rr_available: bool,
 }
@@ -726,20 +733,35 @@ fn probe(allocate: GetParams, destroy: DestroyParams) -> Option<Layout> {
     None
 }
 
-/// The preset asked (`LARP_DLSS_PRESET`: a letter or the number), else K.
-fn preset() -> u32 {
-    match std::env::var("LARP_DLSS_PRESET") {
-        Ok(v) => {
-            let v = v.trim();
-            match v.parse::<u32>() {
-                Ok(n) => n,
-                Err(_) => match v.to_ascii_uppercase().as_bytes() {
-                    [c @ b'A'..=b'O'] => u32::from(c - b'A') + 1,
-                    _ => PRESET_K,
-                },
-            }
-        }
-        Err(_) => PRESET_K,
+/// The preset of each mode ([`MODES`]): the one asked (`LARP_DLSS_PRESET`:
+/// a letter or the number) for all of them, else NVIDIA's own choice: K,
+/// and M for the two Performance modes on a card that runs it at speed
+/// (`fp8`). What M costs follows the size rendered: at a 1920x1080 output
+/// on an RTX 4060 Laptop 1.6 ms from Performance and 4.3 ms from native,
+/// where K stays within 1.2 and 1.4 ms (`model_times_on_this_card`).
+fn presets(asked: Option<&str>, fp8: bool) -> [u32; MODES] {
+    let low = if fp8 { PRESET_M } else { PRESET_K };
+    let defaults = [PRESET_K, PRESET_K, PRESET_K, low, low, PRESET_K];
+    let Some(v) = asked.map(str::trim) else {
+        return defaults;
+    };
+    match v.parse::<u32>() {
+        Ok(n) => [n; MODES],
+        Err(_) => match v.to_ascii_uppercase().as_bytes() {
+            [c @ b'A'..=b'O'] => [u32::from(c - b'A') + 1; MODES],
+            _ => defaults,
+        },
+    }
+}
+
+/// Which of [`MODES`] a perf-quality value ([`perf_quality`]) is.
+fn mode_of(quality: i32) -> usize {
+    match quality {
+        5 => 0,
+        1 => 2,
+        0 => 3,
+        3 => 4,
+        _ => 1,
     }
 }
 
@@ -880,7 +902,7 @@ pub fn prepare() -> Result<String, String> {
             model.as_deref().unwrap_or("none: LARP_DLSS_PATH unset")
         ));
     }
-    let preset = preset();
+    let presets = presets(std::env::var("LARP_DLSS_PRESET").ok().as_deref(), host.has_fp8());
     let negate_jitter = std::env::var("LARP_DLSS_JITTER").as_deref() == Ok("negate");
     let _ = NGX.set(Ngx {
         allocate,
@@ -889,14 +911,15 @@ pub fn prepare() -> Result<String, String> {
         evaluate,
         release,
         layout,
-        preset,
+        presets,
         negate_jitter,
         rr_available,
     });
     Ok(format!(
-        "NGX core {core}, model folder {}, preset {}, RR {}, parameter maps with {}{}",
+        "NGX core {core}, model folder {}, preset {} ({} for Performance), RR {}, parameter maps with {}{}",
         model.as_deref().unwrap_or("none (the program's own)"),
-        preset_name(preset),
+        preset_name(presets[0]),
+        preset_name(presets[3]),
         if rr_available { "available" } else { "unavailable" },
         layout.name,
         if negate_jitter { ", jitter negated (LARP_DLSS_JITTER=negate)" } else { "" }
@@ -1310,7 +1333,7 @@ fn make_feature(
     map.set_i32(c"DLSS.Feature.Create.Flags", flags);
     map.set_i32(c"DLSS.Enable.Output.Subrects", 0);
     map.set_i32(c"FreeMemOnReleaseFeature", 1);
-    let (feature_id, hints, preset_val) = if let Some(is_packed) = packed {
+    let (feature_id, hints, presets) = if let Some(is_packed) = packed {
         map.set_i32(c"DLSS.Denoise.Mode", 1);
         map.set_i32(c"DLSS.Roughness.Mode", i32::from(is_packed));
         map.set_i32(c"DLSS.Use.HW.Depth", 1);
@@ -1324,7 +1347,7 @@ fn make_feature(
                 c"RayReconstruction.Hint.Render.Preset.UltraPerformance",
                 c"RayReconstruction.Hint.Render.Preset.UltraQuality",
             ],
-            crate::rr::preset(),
+            [crate::rr::preset(); MODES],
         )
     } else {
         (
@@ -1337,11 +1360,11 @@ fn make_feature(
                 c"DLSS.Hint.Render.Preset.UltraPerformance",
                 c"DLSS.Hint.Render.Preset.UltraQuality",
             ],
-            ngx.preset,
+            ngx.presets,
         )
     };
-    for hint in hints {
-        map.set_u32(hint, preset_val);
+    for (hint, preset) in hints.into_iter().zip(presets) {
+        map.set_u32(hint, preset);
     }
     let mut handle = std::ptr::null_mut();
     // (What the feature takes of the card is in no pool of the account:
@@ -1374,7 +1397,7 @@ fn make_feature(
         render = format_args!("{}x{}", render[0], render[1]),
         output = format_args!("{}x{}", output[0], output[1]),
         perf_quality = quality,
-        preset = preset_name(preset_val),
+        preset = preset_name(presets[mode_of(quality)]),
         flags = format_args!("{flags:#x}"),
         ray_reconstruction = packed.is_some(),
         packed_roughness = packed,
@@ -1542,10 +1565,15 @@ fn set_eval_common(
     map.set_resource(c"Depth", depth);
     map.set_resource(c"MotionVectors", vectors);
     map.set_resource(c"ExposureTexture", exposure.unwrap_or(std::ptr::null_mut()));
+    // What the title passes is its own: one value that is not a number would
+    // stay in the model's history until the next reset.
+    let jitter = jitter.map(|v| if v.is_finite() { v } else { 0.0 });
+    let scale = scale.map(|v| if v.is_finite() && v != 0.0 { v } else { 1.0 });
+    let frame_ms = if frame_ms.is_finite() && frame_ms >= 0.0 { frame_ms } else { 16.667 };
     map.set_f32(c"Jitter.Offset.X", jitter[0]);
     map.set_f32(c"Jitter.Offset.Y", jitter[1]);
-    map.set_f32(c"MV.Scale.X", if scale[0] == 0.0 { 1.0 } else { scale[0] });
-    map.set_f32(c"MV.Scale.Y", if scale[1] == 0.0 { 1.0 } else { scale[1] });
+    map.set_f32(c"MV.Scale.X", scale[0]);
+    map.set_f32(c"MV.Scale.Y", scale[1]);
     map.set_i32(c"Reset", i32::from(reset));
     map.set_f32(c"Sharpness", 0.0);
     map.set_u32(c"DLSS.Render.Subrect.Dimensions.Width", render[0]);
@@ -1986,7 +2014,7 @@ pub(crate) fn report(frames: f64) {
 mod tests {
     use super::{
         Console, DLSS, FSR, OWN, QUALITY, XESS, feature_request, scaled_size, native_allowed, perf_quality,
-        resolved_scale, sanitize_pre_exposure,
+        PRESET_K, PRESET_M, mode_of, presets, resolved_scale, sanitize_pre_exposure,
     };
 
     #[test]
@@ -2075,6 +2103,327 @@ mod tests {
         assert!(!super::prewarm_room(11 << 30, 10 << 30));
         assert!(!super::prewarm_room(11 << 30, 12 << 30));
         assert!(super::prewarm_room(11 << 30, 9 << 30));
+    }
+
+    #[test]
+    fn the_newer_model_is_only_the_default_for_performance_where_it_is_fast() {
+        // By the scale the player picks: native, 0.77, Quality, Balanced,
+        // Performance, Ultra Performance.
+        let by_scale = |fp8| {
+            [1.0, 0.77, QUALITY, 0.58, 0.5, 1.0 / 3.0]
+                .map(|r| presets(None, fp8)[mode_of(perf_quality(r))])
+        };
+        assert_eq!(
+            by_scale(true),
+            [PRESET_K, PRESET_K, PRESET_K, PRESET_K, PRESET_M, PRESET_M]
+        );
+        assert_eq!(by_scale(false), [PRESET_K; 6]);
+        assert_eq!(presets(Some(" k "), true), [PRESET_K; 6]);
+        assert_eq!(presets(Some("13"), false), [PRESET_M; 6]);
+        assert_eq!(presets(Some("?"), true), presets(None, true));
+    }
+
+    /// What each model costs on this card at a 1920x1080 output, by mode:
+    /// the numbers behind [`presets`]. Noise goes in, as a still picture.
+    #[test]
+    #[ignore = "benchmark: an NVIDIA card, and the models' folder in LARP_DLSS_PATH"]
+    fn model_times_on_this_card() {
+        use windows::Win32::Graphics::Direct3D12::*;
+        use windows::Win32::Graphics::Dxgi::Common::*;
+        use windows::core::Interface;
+
+        const OUTPUT: [u32; 2] = [1920, 1080];
+        /// Evaluations a list, and lists timed (and run before, untimed).
+        const EACH: usize = 10;
+        const LISTS: usize = 30;
+
+        println!("{}", super::prepare().unwrap());
+        let ngx = super::ngx().unwrap();
+        let device = &crate::host::host().unwrap().device;
+        let heap = |kind| D3D12_HEAP_PROPERTIES {
+            Type: kind,
+            ..Default::default()
+        };
+        let desc =
+            |dimension, width: u64, height: u32, format, layout, flags| D3D12_RESOURCE_DESC {
+                Dimension: dimension,
+                Width: width,
+                Height: height,
+                DepthOrArraySize: 1,
+                MipLevels: 1,
+                Format: format,
+                SampleDesc: DXGI_SAMPLE_DESC {
+                    Count: 1,
+                    Quality: 0,
+                },
+                Layout: layout,
+                Flags: flags,
+                ..Default::default()
+            };
+        // SAFETY (the whole test): objects of this device, alive to its end;
+        // every submission is waited for before its objects are used again.
+        unsafe {
+            let buffer = |kind, bytes, state| {
+                let mut made: Option<ID3D12Resource> = None;
+                let d = desc(
+                    D3D12_RESOURCE_DIMENSION_BUFFER,
+                    bytes,
+                    1,
+                    DXGI_FORMAT_UNKNOWN,
+                    D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                    D3D12_RESOURCE_FLAG_NONE,
+                );
+                device
+                    .CreateCommittedResource(
+                        &heap(kind),
+                        D3D12_HEAP_FLAG_NONE,
+                        &d,
+                        state,
+                        None,
+                        &mut made,
+                    )
+                    .unwrap();
+                made.unwrap()
+            };
+            let texture = |size: [u32; 2], format, state, flags| {
+                let mut made: Option<ID3D12Resource> = None;
+                let d = desc(
+                    D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                    u64::from(size[0]),
+                    size[1],
+                    format,
+                    D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                    flags,
+                );
+                device
+                    .CreateCommittedResource(
+                        &heap(D3D12_HEAP_TYPE_DEFAULT),
+                        D3D12_HEAP_FLAG_NONE,
+                        &d,
+                        state,
+                        None,
+                        &mut made,
+                    )
+                    .unwrap();
+                made.unwrap()
+            };
+            let queue: ID3D12CommandQueue = device
+                .CreateCommandQueue(&D3D12_COMMAND_QUEUE_DESC {
+                    Type: D3D12_COMMAND_LIST_TYPE_DIRECT,
+                    ..Default::default()
+                })
+                .unwrap();
+            let allocator: ID3D12CommandAllocator = device
+                .CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT)
+                .unwrap();
+            let list: ID3D12GraphicsCommandList = device
+                .CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, &allocator, None)
+                .unwrap();
+            let fence: ID3D12Fence = device.CreateFence(0, D3D12_FENCE_FLAG_NONE).unwrap();
+            let mut value = 0;
+            let mut run = || {
+                list.Close().unwrap();
+                queue.ExecuteCommandLists(&[Some(list.cast().unwrap())]);
+                value += 1;
+                queue.Signal(&fence, value).unwrap();
+                fence
+                    .SetEventOnCompletion(value, Default::default())
+                    .unwrap();
+                allocator.Reset().unwrap();
+                list.Reset(&allocator, None).unwrap();
+            };
+            let mut queries: Option<ID3D12QueryHeap> = None;
+            device
+                .CreateQueryHeap(
+                    &D3D12_QUERY_HEAP_DESC {
+                        Type: D3D12_QUERY_HEAP_TYPE_TIMESTAMP,
+                        Count: 2,
+                        NodeMask: 0,
+                    },
+                    &mut queries,
+                )
+                .unwrap();
+            let queries = queries.unwrap();
+            let read = buffer(D3D12_HEAP_TYPE_READBACK, 16, D3D12_RESOURCE_STATE_COPY_DEST);
+            let frequency = queue.GetTimestampFrequency().unwrap() as f64;
+            let barrier = |resource: &ID3D12Resource, before, after| D3D12_RESOURCE_BARRIER {
+                Type: D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                Anonymous: D3D12_RESOURCE_BARRIER_0 {
+                    Transition: std::mem::ManuallyDrop::new(D3D12_RESOURCE_TRANSITION_BARRIER {
+                        pResource: std::mem::transmute_copy(resource),
+                        Subresource: D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,
+                        StateBefore: before,
+                        StateAfter: after,
+                    }),
+                },
+                ..Default::default()
+            };
+
+            for (mode, scale) in [
+                ("native", 1.0),
+                ("quality", QUALITY),
+                ("balanced", 0.58),
+                ("performance", 0.5),
+            ] {
+                let (w, h) = scaled_size(1920, 1080, scale, DLSS);
+                let render = [w as u32, h as u32];
+                let pitch = u64::from(render[0] * 8).next_multiple_of(256);
+                let noise = buffer(
+                    D3D12_HEAP_TYPE_UPLOAD,
+                    pitch * u64::from(render[1]),
+                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                );
+                let mut at = std::ptr::null_mut();
+                noise.Map(0, None, Some(&mut at)).unwrap();
+                let mut seed = 1u32;
+                for i in 0..(pitch * u64::from(render[1]) / 2) as usize {
+                    seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    // Halves from 0 to 2.
+                    at.cast::<u16>().add(i).write((seed >> 18) as u16);
+                }
+                noise.Unmap(0, None);
+                let filled = |format| {
+                    let made = texture(
+                        render,
+                        format,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_FLAG_NONE,
+                    );
+                    let to = D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(&made),
+                        Type: D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            SubresourceIndex: 0,
+                        },
+                    };
+                    let from = D3D12_TEXTURE_COPY_LOCATION {
+                        pResource: std::mem::transmute_copy(&noise),
+                        Type: D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                        Anonymous: D3D12_TEXTURE_COPY_LOCATION_0 {
+                            PlacedFootprint: D3D12_PLACED_SUBRESOURCE_FOOTPRINT {
+                                Offset: 0,
+                                Footprint: D3D12_SUBRESOURCE_FOOTPRINT {
+                                    Format: format,
+                                    Width: render[0],
+                                    Height: render[1],
+                                    Depth: 1,
+                                    RowPitch: pitch as u32,
+                                },
+                            },
+                        },
+                    };
+                    list.CopyTextureRegion(&to, 0, 0, 0, &from, None);
+                    list.ResourceBarrier(&[barrier(
+                        &made,
+                        D3D12_RESOURCE_STATE_COPY_DEST,
+                        D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    )]);
+                    made
+                };
+                let color = filled(DXGI_FORMAT_R16G16B16A16_FLOAT);
+                let depth = texture(
+                    render,
+                    DXGI_FORMAT_R32_FLOAT,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_FLAG_NONE,
+                );
+                let vectors = texture(
+                    render,
+                    DXGI_FORMAT_R16G16_FLOAT,
+                    D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                    D3D12_RESOURCE_FLAG_NONE,
+                );
+                let out = texture(
+                    OUTPUT,
+                    DXGI_FORMAT_R16G16B16A16_FLOAT,
+                    D3D12_RESOURCE_STATE_UNORDERED_ACCESS,
+                    D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS,
+                );
+                run();
+                for asked in [None, Some("E"), Some("J"), Some("K"), Some("L"), Some("M")] {
+                    let name = asked.unwrap_or("by default");
+                    let with = super::Ngx {
+                        presets: presets(asked, true),
+                        ..*ngx
+                    };
+                    let ctx = super::Context {
+                        flags: super::FFX_HDR
+                            | super::FFX_DEPTH_INVERTED
+                            | super::FFX_AUTO_EXPOSURE,
+                        max_render: render,
+                        max_upscale: OUTPUT,
+                        feature: Default::default(),
+                        rr_feature: Default::default(),
+                        dispatches: Default::default(),
+                        fsr: None,
+                        xess: None,
+                    };
+                    let request = super::FeatureRequest {
+                        render,
+                        output: OUTPUT,
+                        quality: perf_quality(scale),
+                        auto_exposure: true,
+                        packed: None,
+                    };
+                    let Some(feature) = super::make_feature(&with, &ctx, list.as_raw(), request)
+                    else {
+                        println!("{mode:>12} {name}: not made");
+                        continue;
+                    };
+                    run();
+                    let map = super::Map {
+                        params: feature.params as *mut super::Params,
+                        layout: ngx.layout,
+                    };
+                    let mut times = Vec::new();
+                    for n in 0..2 * LISTS {
+                        list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0);
+                        for i in 0..EACH {
+                            let jitter =
+                                [0.25 * (i % 4) as f32 - 0.375, 0.25 * (i % 3) as f32 - 0.25];
+                            super::set_eval_common(
+                                &map,
+                                color.as_raw(),
+                                out.as_raw(),
+                                depth.as_raw(),
+                                vectors.as_raw(),
+                                None,
+                                jitter,
+                                [1.0; 2],
+                                render,
+                                16.6,
+                                1.0,
+                                n == 0 && i == 0,
+                            );
+                            let result = (ngx.evaluate)(
+                                list.as_raw(),
+                                feature.handle as *const _,
+                                map.params,
+                                std::ptr::null(),
+                            );
+                            assert!(super::succeeded(result), "{result:#x}");
+                        }
+                        list.EndQuery(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 1);
+                        list.ResolveQueryData(&queries, D3D12_QUERY_TYPE_TIMESTAMP, 0, 2, &read, 0);
+                        run();
+                        let mut at = std::ptr::null_mut();
+                        read.Map(0, None, Some(&mut at)).unwrap();
+                        let [from, to] = at.cast::<[u64; 2]>().read();
+                        read.Unmap(0, None);
+                        if n >= LISTS {
+                            times.push((to - from) as f64 * 1e3 / frequency / EACH as f64);
+                        }
+                    }
+                    times.sort_by(f64::total_cmp);
+                    println!(
+                        "{mode:>12} {}x{} model {name}: {:.2} ms",
+                        render[0],
+                        render[1],
+                        times[times.len() / 2]
+                    );
+                }
+            }
+        }
     }
 
     #[test]

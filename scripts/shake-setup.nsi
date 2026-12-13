@@ -1,9 +1,9 @@
-; VODKA per-user Windows installer (NSIS 3.x / MUI2)
+; Shake per-user Windows installer (NSIS 3.x / MUI2)
 ; Built by scripts\build-release.ps1 with:
-;   /DVERSION=x.y.z /DPAYLOAD=<staged-vodka-win64-dir> /DICON=<icon.ico> /DOUTFILE=<VODKA-Setup.exe>
+;   /DVERSION=x.y.z /DPAYLOAD=<staged-shake-win64-dir> /DICON=<icon.ico> /DOUTFILE=<Shake-Setup.exe>
 ;
-; Installs into %LOCALAPPDATA%\VODKA (no admin / UAC required) so VODKA's
-; built-in self-updater can update vodka-launcher.exe and vodka.exe in place.
+; Installs into %LOCALAPPDATA%\Shake (no admin / UAC required) so Shake's
+; built-in self-updater can update shake-launcher.exe and shake.exe in place.
 
 Unicode True
 
@@ -23,8 +23,8 @@ Unicode True
   !error "OUTFILE must be defined (/DOUTFILE=path)"
 !endif
 
-!define APP_NAME "VODKA"
-!define PUBLISHER "skuza-oss"
+!define APP_NAME "Shake"
+!define PUBLISHER "Shake contributors"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${APP_NAME}"
 !define APP_KEY "Software\${APP_NAME}"
 
@@ -43,7 +43,7 @@ ShowUnInstDetails show
 !define MUI_UNICON "${ICON}"
 !define MUI_WELCOMEPAGE_TITLE "Install ${APP_NAME} ${VERSION}"
 !define MUI_WELCOMEPAGE_TEXT "This wizard installs ${APP_NAME} and its launcher into your user folder (no administrator rights needed).$\r$\n$\r$\nAfter installation, launch ${APP_NAME} from your Desktop or Start Menu shortcut to set up your files and start playing."
-!define MUI_FINISHPAGE_RUN "$INSTDIR\vodka-launcher.exe"
+!define MUI_FINISHPAGE_RUN "$INSTDIR\shake-launcher.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Launch ${APP_NAME}"
 !define MUI_FINISHPAGE_NOAUTOCLOSE
 
@@ -77,7 +77,7 @@ Section "Install" SecInstall
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "${APP_NAME}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayVersion" "${VERSION}"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "Publisher" "${PUBLISHER}"
-  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\vodka-launcher.exe,0"
+  WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayIcon" "$INSTDIR\shake-launcher.exe,0"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${UNINSTALL_KEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegStr HKCU "${UNINSTALL_KEY}" "QuietUninstallString" '"$INSTDIR\Uninstall.exe" /S'
@@ -87,9 +87,9 @@ Section "Install" SecInstall
 
   ; Start Menu and Desktop shortcuts (WorkingDirectory = $INSTDIR)
   CreateDirectory "$SMPROGRAMS\${APP_NAME}"
-  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\vodka-launcher.exe" "" "$INSTDIR\vodka-launcher.exe" 0
+  CreateShortCut "$SMPROGRAMS\${APP_NAME}\${APP_NAME}.lnk" "$INSTDIR\shake-launcher.exe" "" "$INSTDIR\shake-launcher.exe" 0
   CreateShortCut "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk" "$INSTDIR\Uninstall.exe"
-  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\vodka-launcher.exe" "" "$INSTDIR\vodka-launcher.exe" 0
+  CreateShortCut "$DESKTOP\${APP_NAME}.lnk" "$INSTDIR\shake-launcher.exe" "" "$INSTDIR\shake-launcher.exe" 0
 SectionEnd
 
 Section "Uninstall"
@@ -99,10 +99,11 @@ Section "Uninstall"
   Delete "$SMPROGRAMS\${APP_NAME}\Uninstall ${APP_NAME}.lnk"
   RMDir "$SMPROGRAMS\${APP_NAME}"
 
-  ; Remove only files/folders installed by VODKA (preserve user files if any)
+  ; Remove only files/folders installed by Shake (preserve user files if any)
   !include "${UNINSTALL_FILES}"
   Delete "$INSTDIR\Uninstall.exe"
   RMDir "$INSTDIR\shader-replace"
+  RMDir "$INSTDIR\shader-replace-fast"
   RMDir "$INSTDIR\scripts"
   RMDir "$INSTDIR\licenses"
   RMDir "$INSTDIR"

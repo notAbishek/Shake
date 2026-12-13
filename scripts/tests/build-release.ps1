@@ -1,7 +1,7 @@
 # Run with Windows PowerShell. Exercises the real packager without Cargo, DXC or NSIS.
 $ErrorActionPreference = 'Stop'
 $temp = [IO.Path]::GetTempPath()
-$fixture = Join-Path $temp ('vodka-package-' + [guid]::NewGuid().ToString('N'))
+$fixture = Join-Path $temp ('shake-package-' + [guid]::NewGuid().ToString('N'))
 $packager = Join-Path $fixture 'scripts\build-release.ps1'
 $target = Join-Path $fixture 'target'
 
@@ -45,11 +45,12 @@ try {
     $list = 'const RETIRED: &[&str] = &['
     Set-FixtureFile $rust ($list + " // ignored`n" + '"aaaaaaaaaaaaaaaa.pixel",];')
     foreach ($shader in 'aaaaaaaaaaaaaaaa.pixel', 'bbbbbbbbbbbbbbbb.compute') {
-        Set-FixtureFile "shaders/replace/$shader.hlsl" 'fixture'
+        Set-FixtureFile "shaders/replace/$shader.hlsl" '#ifdef FAST_MATH'
+        Set-FixtureFile "target/shader-replace-fast/$shader.dxil" ('0' * 32)
         Set-FixtureFile "target/shader-replace/$shader.dxil" ('0' * 32)
     }
-    $id = 'VODKA-BUILD-ID:aaaaaaaaaaaa-20260101000000;'
-    Set-FixtureFile 'target/x86_64-pc-windows-msvc/release/vodka.exe' $id
+    $id = 'SHAKE-BUILD-ID:aaaaaaaaaaaa-20260101000000;'
+    Set-FixtureFile 'target/x86_64-pc-windows-msvc/release/shake.exe' $id
     Set-FixtureFile 'target/launcher/release/larp-launcher.exe' $id
     & git.exe init --quiet $fixture
     if ($LASTEXITCODE) { throw 'Fixture git init failed.' }
@@ -58,26 +59,30 @@ try {
         ForEach-Object { $_.FullName.Substring($fixture.Length).Replace('\', '/') }
     Set-FixtureFile '.git/info/exclude' (($baseline + '/dist/') -join "`n")
     foreach ($i in 1..7) { Set-FixtureFile "launcher/src-tauri/icons/icon-$i.png" 'draft' }
-    Set-FixtureFile 'dist/VODKA-Setup.exe' 'old installer'
-    Set-FixtureFile 'dist/vodka-win64.zip' 'old zip'
-    Set-FixtureFile 'dist/vodka-win64/README.md' 'old folder'
-    $setup = Join-Path $fixture 'dist\VODKA-Setup.exe'
-    $zip = Join-Path $fixture 'dist\vodka-win64.zip'
+    Set-FixtureFile 'dist/Shake-Setup.exe' 'old installer'
+    Set-FixtureFile 'dist/shake-win64.zip' 'old zip'
+    Set-FixtureFile 'dist/shake-win64/README.md' 'old folder'
+    $setup = Join-Path $fixture 'dist\Shake-Setup.exe'
+    $zip = Join-Path $fixture 'dist\shake-win64.zip'
     $handle = [IO.File]::Open($setup, 'Open', 'Read', 'None')
-    try { Assert-PackageFailure 'VODKA-Setup\.exe' } finally { $handle.Dispose() }
+    try { Assert-PackageFailure 'Shake-Setup\.exe' } finally { $handle.Dispose() }
     if ([IO.File]::ReadAllText($zip) -ne 'old zip') { throw 'Published zip with locked installer.' }
-    if ([IO.File]::ReadAllText((Join-Path $fixture 'dist\vodka-win64\README.md')) -ne 'old folder') {
+    if ([IO.File]::ReadAllText((Join-Path $fixture 'dist\shake-win64\README.md')) -ne 'old folder') {
         throw 'Did not restore the previous folder with locked installer.'
     }
     & $packager -TargetDir $target -SkipBuild -SkipInstaller
     if (Test-Path -LiteralPath $setup) { throw 'Stale installer survived.' }
     $sums = [IO.File]::ReadAllText((Join-Path $fixture 'dist\SHA256SUMS.txt')).Trim()
-    if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  vodka-win64.zip") { throw 'Incorrect sums.' }
+    if ($sums -ne "$((Get-FileHash -LiteralPath $zip).Hash)  shake-win64.zip") { throw 'Incorrect sums.' }
     $archive = [IO.Compression.ZipFile]::OpenRead($zip)
     try {
         $shaders = @($archive.Entries.FullName -like 'shader-replace/*')
         if ($shaders.Count -ne 1 -or $shaders[0] -ne 'shader-replace/bbbbbbbbbbbbbbbb.compute.dxil') {
             throw "Unexpected packaged shaders: $shaders"
+        }
+        $fast = @($archive.Entries.FullName -like 'shader-replace-fast/*')
+        if ($fast.Count -ne 1 -or $fast[0] -ne 'shader-replace-fast/bbbbbbbbbbbbbbbb.compute.dxil') {
+            throw "Unexpected packaged faster shaders: $fast"
         }
     } finally { $archive.Dispose() }
 
@@ -100,6 +105,7 @@ try {
     Set-FixtureFile 'shaders/replace/local.hlsli' 'untracked'
     Assert-PackageFailure '\?\? shaders/replace/local\.hlsli'
     Set-FixtureFile 'target/shader-replace/bbbbbbbbbbbbbbbb.compute.dxil' ('1' * 32)
+    Set-FixtureFile 'target/shader-replace-fast/bbbbbbbbbbbbbbbb.compute.dxil' ('1' * 32)
     & $packager -TargetDir $target -SkipBuild -SkipInstaller -AllowDirty
     Write-Host 'Release packaging checks passed.'
 } finally {

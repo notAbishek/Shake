@@ -125,6 +125,7 @@ The layer's own registers in `space1`, bound only when the translation declares 
 | `t253` | per view-heap slot, the bytes (0, 4, 8, 12) the raw buffer view there begins before the console's view (`SLOT_SHIFTS`) |
 | `t254`, `u253` | title memory by address: the directory of 64 KiB pages and the fault notes (`SLOT_MEMORY`, `SLOT_FAULTS`; `emit/shader.rs`) |
 | `t252` | the lists of host view slots view tables are read through (`SLOT_TABLES`; "Descriptors") |
+| `t128`..`t143` | translated programs only: a table's constant view read at a fixed place, as a root view (`SLOT_DIRECT_BASE`; `LARP_ROOT_VIEWS=0` turns them off). A replacement's interface is the translation's through lists, so a replacement reads constant views through `t252` as above |
 | `t248`..`t251` | `RaytracingAccelerationStructure`: the host structure for the program's structure view k (`emit::sites::SLOT_RTAS`) |
 | `u252` | diagnostics builds: the ray-query comparison counters (`emit::sites::SLOT_RT_COUNTS`); a replacement that declares positions: its counters ("Ray tracing") |
 | `u248`..`u251` | a replacement that declares positions: the instance array of the top level at `t<248+k>` (`crate::rt::SLOT_INSTANCES`) |
@@ -267,6 +268,24 @@ dxc with the build script's flags (validated, so the container's digest is set, 
 reflection stripped). A container compiled without
 validation (`-Vd`, digest zero) is accepted: the layer sets the digest native D3D12 checks and says so in the
 log line.
+
+## Exact and fast
+
+`precise` marks the values the console computes as written: without it the compiler tags the arithmetic `fast`,
+and the driver may fuse, reorder and approximate it. Keep it in every replacement of lighting, shadow, reflection
+or volumetric code.
+
+A file that also works without it has, after its includes,
+
+```hlsl
+#ifdef FAST_MATH // shaders/replace/README.md
+#define precise
+#endif
+```
+
+and is compiled a second time into `target/shader-replace-fast/`, which the option `shader_precision = fast`
+(`LARP_SHADER_PRECISION=fast`) puts in place of the first. Leave the block out of a file that needs `precise` to
+be right (a depth that must match another pass, a light atlas): both settings then use the one build.
 
 ## What the log says
 

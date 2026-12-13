@@ -10,6 +10,12 @@
 //! they looked for, when none is found or it cannot be read ([`open`]):
 //! the programs the layer runs are those with their replacements.
 //!
+//! Beside the folder, `<folder>-fast` holds those of the replacements whose
+//! arithmetic the source marks `precise`, compiled without that: the driver
+//! may then fuse and reorder it, which is faster and rounds differently in
+//! the lighting, shadows and reflections they compute. [`ask_fast`] puts
+//! them in place of the folder's.
+//!
 //! The folder holds `<hash>.<stage>.dxil`: the 16 hex digits the layer
 //! prints for a program, and `vertex`, `pixel`, `compute` or `mesh`. Only
 //! the code is replaced: the translation still runs (or comes from the
@@ -42,7 +48,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 use larp_shader::emit::sites::{RTAS_VIEWS, SLOT_RT_COUNTS, SLOT_RTAS, USER_RTAS, is_rtas_slot};
 use larp_shader::emit::{
@@ -52,7 +58,7 @@ use larp_shader::emit::{
 use larp_shader::{Container, DxilProgram, FourCC, HwStage, NativeProgram, ResourceType, RootType, ShaderKind};
 
 /// The stages a replacement can be for, as the layer names them.
-const STAGES: [(&str, ShaderKind); 4] = [
+pub(crate) const STAGES: [(&str, ShaderKind); 4] = [
     ("vertex", ShaderKind::Vertex),
     ("pixel", ShaderKind::Pixel),
     ("compute", ShaderKind::Compute),
@@ -211,7 +217,29 @@ fn file(hash: &str, stage: &str) -> Option<&'static File> {
 /// `translate`, before any program is translated; each stops on the error,
 /// which names the folders looked for.
 pub fn open() -> Result<(), String> {
-    FOLDER.get_or_init(|| folder().and_then(|dir| read(&dir))).as_ref().map(|_| ()).map_err(Clone::clone)
+    FOLDER.get_or_init(|| folder().and_then(|dir| read(&dir, FAST.load(Relaxed)))).as_ref().map(|_| ()).map_err(Clone::clone)
+}
+
+/// Whether the faster, less exact containers are used ([`ask_fast`]).
+static FAST: AtomicBool = AtomicBool::new(false);
+
+/// Asks for the containers compiled without `precise`, where there are any.
+/// Read once, by [`open`].
+pub fn ask_fast(fast: bool) {
+    FAST.store(fast, Relaxed);
+}
+
+/// The folder of the faster containers beside `dir`.
+fn fast_folder(dir: &Path) -> Option<PathBuf> {
+    let mut name = dir.file_name()?.to_owned();
+    name.push("-fast");
+    Some(dir.with_file_name(name)).filter(|d| d.is_dir())
+}
+
+/// Whether [`open`] will find a folder: said before the title's image is
+/// read, as without one nothing runs.
+pub fn locate() -> Result<(), String> {
+    folder().map(drop)
 }
 
 /// The usable files, read by [`open`] at the start.
@@ -326,8 +354,13 @@ fn retired(name: &str) -> bool {
     RETIRED.iter().any(|r| name.strip_prefix(r).is_some_and(|rest| rest.starts_with('.')))
 }
 
-fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
+fn read(dir: &Path, fast: bool) -> Result<HashMap<ReplacementKey, File>, String> {
     let mut files = HashMap::new();
+    let faster = if fast { fast_folder(dir) } else { None };
+    if fast && faster.is_none() {
+        tracing::warn!(folder = %dir.display(), "shader replacements: no faster ones beside the folder; the exact ones are used");
+    }
+    let mut from_fast = 0;
     let mut refused = 0u64;
     let entries = std::fs::read_dir(dir)
         .map_err(|e| format!("the replacement shaders' folder {} cannot be read: {e}", dir.display()))?;
@@ -342,7 +375,9 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
             tracing::info!(file = %path.display(), "shader replacement {name} is retired; the translation is used");
             continue;
         }
-        match load(&path) {
+        let instead = path.file_name().and_then(|name| faster.as_ref().map(|d| d.join(name))).filter(|p| p.is_file());
+        from_fast += usize::from(instead.is_some());
+        match load(instead.as_ref().unwrap_or(&path)) {
             Ok((key, file)) => {
                 files.insert(key, file);
             }
@@ -410,6 +445,7 @@ fn read(dir: &Path) -> Result<HashMap<ReplacementKey, File>, String> {
         with_structure_views = files.values().filter(|f| !f.views.is_empty()).count(),
         with_interface = files.values().filter(|f| f.interface.is_some()).count(),
         refused,
+        from_fast,
         "shader replacements: folder read"
     );
     Ok(files)
@@ -785,7 +821,8 @@ pub fn apply(hash: &str, stage: &str, host: &mut HostShader) -> Option<&'static 
     Some(&file.path)
 }
 
-/// Whether the folder has a usable replacement for program `hash` of `stage`.
+/// Whether the folder has a usable replacement for program `hash` of `stage`. Its code reads the
+/// translation's table constant views through the lists (`larp_shader::emit::translate_with_lists`).
 pub fn has(hash: &str, stage: &str) -> bool {
     file(hash, stage).is_some()
 }
@@ -851,6 +888,7 @@ pub fn without_translation(hash: &str, stage: &str, native: &NativeProgram) -> O
         lds_meetings: [0; 2],
         constant_reads: Vec::new(),
         slot_views: Vec::new(),
+        direct_constants: Vec::new(),
     };
     for p in &native.layout {
         match p.root {

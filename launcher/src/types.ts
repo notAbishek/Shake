@@ -90,6 +90,8 @@ export interface Definition {
 
 export interface Bootstrap {
   appVersion: string
+  /** Whether this build has a release repository to update from. */
+  updates: boolean
   systemLanguage: string | null
   config: Config
   configPath: string
@@ -180,7 +182,7 @@ export interface LiveTelemetry {
 }
 
 export interface Bindings {
-  /** bindings.ini `Enabled`; false when the user turned VODKA's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
+  /** bindings.ini `Enabled`; false when the user turned Shake's mouse & keyboard off (e.g. for TrueKeys). Not editable in the UI, only round-tripped. */
   enabled: boolean
   sensitivity: number
   nativeAim: boolean

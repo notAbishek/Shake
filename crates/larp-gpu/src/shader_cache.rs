@@ -19,8 +19,8 @@ use std::path::PathBuf;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
-use larp_pipeline::{Cache, Converter};
-use larp_shader::emit::{HostShader, StaticSampler, Strips, UserData};
+use larp_pipeline::{Cache, CacheKey, Converter};
+use larp_shader::emit::{DirectConstant, HostShader, StaticSampler, Strips, UserData};
 use larp_shader::resource::RootIndexedView;
 use larp_shader::{HwStage, RootType};
 
@@ -35,6 +35,13 @@ pub fn use_shader_cache(dir: PathBuf) {
             let _ = CACHE.set(cache);
         }
         Err(e) => tracing::warn!(error = %e, "shader cache: cannot be opened, every shader is translated afresh"),
+    }
+}
+
+/// Waits for the translations still being written (two seconds at most).
+pub fn flush() {
+    if let Some(cache) = CACHE.get() {
+        cache.flush();
     }
 }
 
@@ -53,6 +60,11 @@ pub fn prepare_host_for_cache() {
 /// Translates `container` through the disk shader cache using the exact same
 /// cache key as `larp run`.
 pub fn warm_container(container: &[u8]) -> Result<HostShader, String> {
+    // A program with a replacement is translated for that (`crate::pipeline`).
+    let hash = &blake3::hash(container).to_hex()[..16];
+    if crate::shader_replace::STAGES.iter().any(|(stage, _)| crate::shader_replace::has(hash, stage)) {
+        return host_shader_with_lists(container);
+    }
     host_shader(container)
 }
 
@@ -213,6 +225,15 @@ fn build() -> &'static [u8; 32] {
 pub(crate) fn host_shader(container: &[u8]) -> Result<HostShader, String> {
     let translate = |c: &[u8]| larp_shader::emit::translate(c).map_err(|e| e.to_string());
     translation(container, "shader.dxil", translate)
+}
+
+/// The translation of a console shader container with every table constant
+/// view read through the lists (`larp_shader::emit::translate_with_lists`),
+/// for a program with a replacement (`crate::shader_replace`), whose code
+/// reads them so: an entry of its own, beside the program's translation.
+pub(crate) fn host_shader_with_lists(container: &[u8]) -> Result<HostShader, String> {
+    let translate = |c: &[u8]| larp_shader::emit::translate_with_lists(c).map_err(|e| e.to_string());
+    translation(container, "shader-lists.dxil", translate)
 }
 
 /// The quad mask variant of a pixel program's translation
@@ -391,35 +412,22 @@ fn stripped(container: &[u8], id: &'static str, strips: Strips, out: &Result<Hos
     }
 }
 
-/// The cache entry's converter: the build, host wave mode, diagnostics mark,
-/// rules and container in ([`KEYED`] bytes before the container), the encoded
-/// translation out. `ran` tells a miss from a hit.
-struct Translate<F> {
-    /// The converter's name: the translation or its quad mask variant.
-    id: &'static str,
-    translate: F,
-    ran: AtomicBool,
-}
+/// Names an entry's kind in its key: the translation or its quad mask variant.
+struct Kind(&'static str);
 
-impl<F: Fn(&[u8]) -> Result<HostShader, String> + Send + Sync> Converter for Translate<F> {
+impl Converter for Kind {
     fn id(&self) -> &'static str {
-        self.id
+        self.0
     }
     fn version(&self) -> u32 {
-        // Version 1 did not distinguish translations made for 32-lane hosts.
-        2
+        // Version 1 did not distinguish translations made for 32-lane hosts; 2 had no
+        // `direct_constants`.
+        3
     }
-    fn convert(&self, input: &[u8]) -> anyhow::Result<Vec<u8>> {
-        self.ran.store(true, Ordering::Relaxed);
-        let shader = (self.translate)(&input[KEYED..]).map_err(anyhow::Error::msg)?;
-        let _zone = larp_tracy::zone!("shader cache: encode");
-        Ok(encode(&shader))
+    fn convert(&self, _: &[u8]) -> anyhow::Result<Vec<u8>> {
+        anyhow::bail!("only names a key")
     }
 }
-
-/// The key's bytes before the container: the build, the host wave mode, the
-/// diagnostics mark and the rules.
-const KEYED: usize = 32 + 1 + 1 + 32;
 
 /// `diagnostics`: whether this build's translation of the container is one a
 /// build without the diagnostics feature does not make
@@ -435,41 +443,31 @@ fn cached(
     diagnostics: bool,
     rules: &[u8; 32],
     container: &[u8],
-    translate: impl Fn(&[u8]) -> Result<HostShader, String> + Send + Sync,
+    translate: impl FnOnce(&[u8]) -> Result<HostShader, String>,
 ) -> Result<HostShader, String> {
-    let input = [&build[..], &[u8::from(wave32)], &[u8::from(diagnostics)], &rules[..], container].concat();
-    debug_assert_eq!(input.len(), KEYED + container.len());
-    let converter = Translate {
-        id,
-        translate,
-        ran: AtomicBool::new(false),
-    };
-    for _ in 0..2 {
-        let path = cache
-            .get_or_convert(&converter, &input)
-            .map_err(|e| format!("{e:#}"))?;
-        let read = {
-            let _zone = larp_tracy::zone!("shader cache: read");
-            std::fs::read(&path).ok().and_then(|b| decode(&b))
-        };
-        if let Some(shader) = read {
-            let (counter, what) = if converter.ran.load(Ordering::Relaxed) {
-                (&MISSES, "translated and cached")
-            } else {
-                (&HITS, "from the cache")
-            };
-            counter.fetch_add(1, Ordering::Relaxed);
-            tracing::trace!(path = %path.display(), "shader cache: {what}");
-            return Ok(shader);
-        }
-        tracing::debug!(path = %path.display(), "shader cache: entry unreadable, translated again");
-        let _ = std::fs::remove_file(&path);
-    }
-    MISSES.fetch_add(1, Ordering::Relaxed);
-    (converter.translate)(container)
+    let key = CacheKey::from_parts(
+        &Kind(id),
+        &[build, &[u8::from(wave32)], &[u8::from(diagnostics)], rules, container],
+    );
+    // A translation that cannot be written is still a translation.
+    let (shader, hit) = cache
+        .get_or_insert_with(&key, decode, || {
+            let shader = translate(container).map_err(anyhow::Error::msg)?;
+            let _zone = larp_tracy::zone!("shader cache: encode");
+            let entry = encode(&shader);
+            Ok((shader, entry))
+        })
+        .map_err(|e| format!("{e:#}"))?;
+    let (counter, what) = if hit { (&HITS, "from the cache") } else { (&MISSES, "translated and cached") };
+    counter.fetch_add(1, Ordering::Relaxed);
+    tracing::trace!(path = %cache.path_for(&key).display(), "shader cache: {what}");
+    Ok(shader)
 }
 
-const MAGIC: &[u8; 4] = b"VSH1";
+const MAGIC: &[u8; 4] = b"SHK1";
+/// Bytes of the BLAKE3 of an entry's contents, after [`MAGIC`].
+const CHECK: usize = 8;
+
 const STAGES: [HwStage; 8] = [
     HwStage::Ls,
     HwStage::Hs,
@@ -505,9 +503,10 @@ fn root_type(code: u32) -> RootType {
     }
 }
 
-/// Little-endian words and length-prefixed lists.
+/// Little-endian words and length-prefixed lists, after their checksum.
 fn encode(s: &HostShader) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
+    out.extend([0; CHECK]);
     let word = |out: &mut Vec<u8>, v: u32| out.extend(v.to_le_bytes());
     let stage = STAGES.iter().position(|&x| x == s.stage).unwrap_or(0) as u32;
     word(&mut out, stage);
@@ -580,6 +579,14 @@ fn encode(s: &HostShader) -> Vec<u8> {
         word(&mut out, u32::from(slot));
         word(&mut out, entry);
     }
+    word(&mut out, s.direct_constants.len() as u32);
+    for d in &s.direct_constants {
+        for value in [u32::from(d.root_slot), u32::from(d.table_param), d.entry, d.end] {
+            word(&mut out, value);
+        }
+    }
+    let check = blake3::hash(&out[MAGIC.len() + CHECK..]);
+    out[MAGIC.len()..][..CHECK].copy_from_slice(&check.as_bytes()[..CHECK]);
     out
 }
 
@@ -600,7 +607,11 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         }
     }
     let mut r = Reader(bytes);
-    if r.take(4)? != MAGIC {
+    if r.take(MAGIC.len())? != MAGIC {
+        return None;
+    }
+    let check = r.take(CHECK)?;
+    if check != &blake3::hash(r.0).as_bytes()[..CHECK] {
         return None;
     }
     let stage = *STAGES.get(r.word()? as usize)?;
@@ -665,6 +676,17 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
     for _ in 0..n {
         slot_views.push((u8::try_from(r.word()?).ok()?, r.word()?));
     }
+    let n = r.word()? as usize;
+    let mut direct_constants = Vec::with_capacity(n.min(256));
+    for _ in 0..n {
+        direct_constants.push(DirectConstant {
+            root_slot: u8::try_from(r.word()?).ok().filter(|&s| larp_shader::emit::is_direct_constant_slot(s))?,
+            table_param: u8::try_from(r.word()?).ok()?,
+            entry: r.word()?,
+            // (The host keeps that many bytes readable: none read is no entry's.)
+            end: r.word().filter(|end| (1..=1 << 16).contains(end))?,
+        });
+    }
     r.0.is_empty().then_some(HostShader {
         stage,
         dxil,
@@ -680,12 +702,74 @@ fn decode(bytes: &[u8]) -> Option<HostShader> {
         lds_meetings,
         constant_reads,
         slot_views,
+        direct_constants,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_torn_entry_is_not_a_translation() {
+        let shader = HostShader {
+            stage: HwStage::Cs,
+            dxil: (0..64).collect(),
+            user_data: Vec::new(),
+            samplers: vec![[1, 2, 3, 4]],
+            static_samplers: Vec::new(),
+            root_cbvs: vec![0, 1],
+            root_srvs: Vec::new(),
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: vec![(3, 4)],
+            half_accesses: 5,
+            lds_meetings: [6, 7],
+            constant_reads: Vec::new(),
+            slot_views: Vec::new(),
+            direct_constants: Vec::new(),
+        };
+        let whole = encode(&shader);
+        let read = decode(&whole).unwrap();
+        assert_eq!((read.dxil, read.half_views), (shader.dxil, shader.half_views));
+        // What a power cut leaves: the right length, the tail never written.
+        let mut torn = whole.clone();
+        torn[40..].fill(0);
+        assert!(decode(&torn).is_none());
+        assert!(decode(&whole[..whole.len() - 1]).is_none());
+    }
+
+    /// An entry of a translation with root SRVs of table constant views reads back as it was
+    /// written; one with a slot that is not one of theirs, or with nothing read, does not.
+    #[test]
+    fn direct_constants_read_back_as_written() {
+        use larp_shader::emit::{SLOT_DIRECT_BASE, SLOT_TABLES};
+        let mut shader = HostShader {
+            stage: HwStage::Ps,
+            dxil: vec![1, 2, 3, 4],
+            user_data: Vec::new(),
+            samplers: Vec::new(),
+            static_samplers: Vec::new(),
+            root_cbvs: Vec::new(),
+            root_srvs: vec![SLOT_DIRECT_BASE, SLOT_DIRECT_BASE + 1],
+            root_uavs: Vec::new(),
+            root_indexed_views: Vec::new(),
+            half_views: Vec::new(),
+            half_accesses: 0,
+            lds_meetings: [0; 2],
+            constant_reads: Vec::new(),
+            slot_views: vec![(1, 2)],
+            direct_constants: vec![
+                DirectConstant { root_slot: SLOT_DIRECT_BASE, table_param: 3, entry: 7, end: 64 },
+                DirectConstant { root_slot: SLOT_DIRECT_BASE + 1, table_param: 0, entry: 0, end: 1 << 16 },
+            ],
+        };
+        assert_eq!(decode(&encode(&shader)), Some(shader.clone()));
+        shader.direct_constants[0].end = 0;
+        assert_eq!(decode(&encode(&shader)), None);
+        shader.direct_constants[0] = DirectConstant { root_slot: SLOT_TABLES, table_param: 3, entry: 7, end: 64 };
+        assert_eq!(decode(&encode(&shader)), None);
+    }
 
     #[test]
     fn only_a_stripped_program_gets_a_key_of_its_own() {

@@ -99,7 +99,7 @@ pub(crate) fn run_nvprofile_elevated(_exe: &Path, _root: &Path) -> bool {
 
 /// Warns in the launcher console before Play / Prepare Shaders when foreign
 /// files (such as Victory/ReVictory or LarpCity shader packs) are mixed into
-/// VODKA's `shader-replace/` folder.
+/// Shake's `shader-replace/` folder.
 fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
     let Some(dir) = crate::pcsetup::resolve_shader_replace_dir(config, root) else {
         return;
@@ -120,7 +120,7 @@ fn warn_foreign_shaders(config: &Config, root: &Path, output: &mut Output) {
 }
 
 /// Silently ensures the NVIDIA driver shader-heap profile is registered for
-/// `vodka.exe` before launching Play; prompts UAC once only when exit code 2
+/// `shake.exe` before launching Play; prompts UAC once only when exit code 2
 /// indicates the profile needs administrator privileges to be created/updated.
 fn ensure_nvprofile(exe: &Path, root: &Path, output: &mut Output) {
     let is_nvidia = crate::hardware::detect()
@@ -285,7 +285,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let paths = &config.paths;
     ensure!(
         !config::is_launcher_exe(&paths.larp_exe),
-        "VODKA Executable is set to vodka-launcher.exe (the launcher itself). Select vodka.exe in Settings -> Game & Paths."
+        "Shake Executable is set to shake-launcher.exe (the launcher itself). Select shake.exe in Settings -> Game & Paths."
     );
     let mut child = command(&paths.larp_exe);
     child.current_dir(root);
@@ -319,7 +319,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     let shader_replace = if !paths.shader_replace.as_os_str().is_empty() {
         if !paths.shader_replace.is_dir() {
             anyhow::bail!(
-                "The configured shader-replace folder does not exist: {}. Extract the full vodka-win64.zip archive or fix Shader Replacements in Settings -> Advanced.",
+                "The configured shader-replace folder does not exist: {}. Extract the full shake-win64.zip archive or fix Shader Replacements in Settings -> Advanced.",
                 paths.shader_replace.display()
             );
         }
@@ -331,7 +331,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     };
     let Some(dir) = shader_replace else {
         anyhow::bail!(
-            "Missing 'shader-replace' folder next to vodka.exe ({}). Extract the full vodka-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
+            "Missing 'shader-replace' folder next to shake.exe ({}). Extract the full shake-win64.zip archive (including the shader-replace folder) into one folder, not just the .exe files.",
             root.join("shader-replace").display()
         );
     };
@@ -420,7 +420,7 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
         resolve_mfg_unlocker(root, &paths.game_dir, launch, streamline_dir.is_some())?
     {
         child.env("LARP_MFG_UNLOCKER", mfg);
-        // VODKA already configures the unlocker: keep its first-launch menu closed.
+        // Shake already configures the unlocker: keep its first-launch menu closed.
         let ini = root.join(MFG_UI_INI);
         let text = fs::read_to_string(&ini).unwrap_or_default();
         if let Some(seen) = mfg_menu_marked_seen(&text) {
@@ -626,7 +626,7 @@ impl Runner {
             if let Some(child) = active.child.as_mut()
                 && child.try_wait()?.is_none()
             {
-                child.kill().context("Stopping vodka.exe")?;
+                child.kill().context("Stopping shake.exe")?;
             }
         }
         Ok(())
@@ -796,7 +796,7 @@ impl Runner {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut child = command.spawn().context("Starting vodka.exe")?;
+        let mut child = command.spawn().context("Starting shake.exe")?;
         let pid = child.id();
         let stdout = child.stdout.take().unwrap();
         let stderr = child.stderr.take().unwrap();
@@ -945,7 +945,7 @@ fn diagnose_exit(kind: Kind, report: &RunReport, root: &Path, data_dir: &Path) -
     diagnose_run(kind, report.exit.code(), report.panic.as_deref(), &tail)
 }
 
-/// VODKA stopped on an internal error of its own (a Rust panic). Those also
+/// Shake stopped on an internal error of its own (a Rust panic). Those also
 /// end with 0xC0000409 (a panic on a thread that cannot unwind) or exit code
 /// 101, which must not be reported as a VRAM, pagefile or GPU problem.
 fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> String {
@@ -955,7 +955,7 @@ fn diagnose_panic(kind: Kind, code: Option<i32>, panic: &str) -> String {
         at.push('…');
     }
     format!(
-        "{} stopped on an internal VODKA error{code}: {at}. Update VODKA to the latest version; if it still happens, report it on GitHub with your logs (Console → Open Logs Folder).",
+        "{} stopped on an internal Shake error{code}: {at}. Update Shake to the latest version; if it still happens, report it on GitHub with your logs (Console → Open Logs Folder).",
         kind.label()
     )
 }
@@ -1072,7 +1072,7 @@ fn diagnose_run(kind: Kind, code: Option<i32>, panic: Option<&str>, crash_tail: 
 }
 
 /// An unhandled C++ exception (0xE06D7363): thrown by the game or by a graphics
-/// component (driver, Streamline, frame generation). VODKA's crash line names
+/// component (driver, Streamline, frame generation). Shake's crash line names
 /// what was thrown; it is shown, with a hint for the causes it points to.
 fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
     let lower = crash_tail.to_ascii_lowercase();
@@ -1100,7 +1100,7 @@ fn diagnose_cpp_exception(kind: Kind, crash_tail: &str) -> String {
     let hint = if lower.contains("887a0005") || lower.contains("887a0006") || lower.contains("887a0007") {
         "The GPU driver reset: run Apply NVIDIA Profile in Settings -> Advanced, use Series S on 8 GB cards, and close browsers and overlays."
     } else if lower.contains("d3d12 xdxr error") || lower.contains("887e0003") {
-        "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set vodka.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner)."
+        "D3D12 / Agility SDK initialization failed: open Runtimes -> verify Direct3D 12 Agility SDK, set shake.exe to High Performance NVIDIA GPU in Windows Graphics Settings, and close overlays (RivaTuner/MSI Afterburner)."
     } else if lower.contains("8007000e") || lower.contains("bad_alloc") || lower.contains("out of memory") {
         "Windows ran out of memory: set your pagefile to System Managed and close other heavy apps."
     } else if lower.contains("sl.") || lower.contains("mfgunlocker") || lower.contains("nvngx") {
@@ -1143,7 +1143,7 @@ mod tests {
     fn crash_record_is_scoped_to_this_process_and_launch() {
         let log = format!(
             "unix time 17, process 42\nlarp: panic on thread \"worker\": os error 1455\n\
-             unix time 19, process 42\nlarp: unhandled exception 0xc000001d at vodka.exe+0x28589f\n{}\
+             unix time 19, process 42\nlarp: unhandled exception 0xc000001d at shake.exe+0x28589f\n{}\
              unix time 20, process 142\nlarp: host GPU failure: device removed\n",
             "  #1  other.dll+0x1\n".repeat(40)
         );
@@ -1157,9 +1157,9 @@ mod tests {
     #[test]
     fn illegal_instruction_only_reports_a_matching_site() {
         let code = Some(0xC000_001D_u32 as i32);
-        let tail = "larp: unhandled exception 0xc000001d at vodka.exe+0x28589f (code 07 85 e9)";
+        let tail = "larp: unhandled exception 0xc000001d at shake.exe+0x28589f (code 07 85 e9)";
         let message = diagnose_run(Kind::Play, code, None, tail);
-        assert!(message.contains("illegal instruction (0xC000001D) at vodka.exe+0x28589f"));
+        assert!(message.contains("illegal instruction (0xC000001D) at shake.exe+0x28589f"));
         assert!(!message.contains("07 85"));
         for invalid in [
             String::new(),
@@ -1187,13 +1187,13 @@ mod tests {
         let code = Some(0xC000_0409_u32 as i32);
         for exit in [code, Some(101)] {
             let text = diagnose_run(Kind::Play, exit, panic, "");
-            assert!(text.contains("internal VODKA error") && text.contains("mips.rs:42"));
+            assert!(text.contains("internal Shake error") && text.contains("mips.rs:42"));
             let pagefile = diagnose_run(Kind::Play, exit, panic, "The paging file is too small (os error 1455)");
             assert!(pagefile.contains("os error 1455"));
             let memory = diagnose_run(Kind::Play, exit, panic, "LLVM ERROR: out of memory");
             assert!(memory.contains("LLVM") && !memory.contains("1455"));
             let gpu = diagnose_run(Kind::Play, exit, panic, "larp: host GPU failure: device removed");
-            assert!(gpu.contains("GPU failure") && !gpu.contains("internal VODKA error"));
+            assert!(gpu.contains("GPU failure") && !gpu.contains("internal Shake error"));
         }
         let fault = "unhandled exception 0xc0000409 at other.dll+0x1234";
         for text in [
@@ -1201,7 +1201,7 @@ mod tests {
             diagnose_run(Kind::Play, code, panic, fault),
             diagnose_run(Kind::Play, Some(0xC000_0005_u32 as i32), panic, ""),
         ] {
-            assert!(!text.contains("internal VODKA error") && !text.contains("VRAM"), "{text}");
+            assert!(!text.contains("internal Shake error") && !text.contains("VRAM"), "{text}");
         }
     }
 
@@ -1230,7 +1230,7 @@ mod tests {
             Some(101),
             "panicked at crates\\larp-shader\\src\\emit\\bitcode\\opt.rs:4211:27:",
         );
-        assert!(text.contains("internal VODKA error (0x00000065)"));
+        assert!(text.contains("internal Shake error (0x00000065)"));
         assert!(text.contains("opt.rs:4211"));
         assert!(!text.contains("VRAM"));
     }
@@ -1257,7 +1257,7 @@ mod tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game.clone(),
-                larp_exe: root.join("vodka.exe"),
+                larp_exe: root.join("shake.exe"),
                 data_dir: root.join("data"),
                 cache_dir: root.join("cache"),
                 bindings: root.join("moved").join("bindings.ini"),
@@ -1299,7 +1299,7 @@ mod tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
-                larp_exe: root.join("vodka.exe"),
+                larp_exe: root.join("shake.exe"),
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 ..Default::default()
@@ -1422,7 +1422,7 @@ mod tests {
         let mut config = Config {
             paths: config::Paths {
                 game_dir: game,
-                larp_exe: root.join("vodka.exe"),
+                larp_exe: root.join("shake.exe"),
                 data_dir: temp.path().join("data"),
                 cache_dir: temp.path().join("cache"),
                 ..Default::default()

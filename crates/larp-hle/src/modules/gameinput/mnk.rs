@@ -69,9 +69,14 @@ fn latched(vk: u8) -> bool {
     LATCHED.load(Relaxed) & (1 << vk) != 0
 }
 
+/// The mouse buttons that went down since the last poll, a bit per virtual
+/// key: a click that began and ended between two polls is still a press.
+static CLICKED: AtomicU32 = AtomicU32::new(0);
+
 /// Forgets every button: the focus is gone, so no button-up is coming.
 pub(crate) fn forget_buttons() {
     LATCHED.store(0, Relaxed);
+    CLICKED.store(0, Relaxed);
 }
 
 /// A mouse button's message: its virtual key and whether it went down.
@@ -102,6 +107,7 @@ pub(crate) fn note_button(message: u32, wparam: usize) -> bool {
         SWALLOWED.fetch_or(1 << vk, Relaxed);
     } else if held {
         LATCHED.fetch_or(1 << vk, Relaxed);
+        CLICKED.fetch_or(1 << vk, Relaxed);
     } else {
         LATCHED.fetch_and(!(1 << vk), Relaxed);
         SWALLOWED.fetch_and(!(1 << vk), Relaxed);
@@ -652,8 +658,47 @@ fn save_atomic(path: &Path, text: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
+#[cfg(test)]
 fn parse(file: &str) -> Result<Bindings, String> {
     parse_bindings(file, false)
+}
+
+/// `file` with every line that does not parse replaced by the built-in
+/// default for its key, or left out when it names none, and what was wrong
+/// with each. One typo must not turn the keyboard and mouse off. A line
+/// parses alone as it does in its file, and the line count stays.
+fn repaired(file: &str) -> (String, Vec<String>) {
+    let mut bad = Vec::new();
+    let lines: Vec<&str> = file
+        .trim_start_matches('\u{FEFF}')
+        .lines()
+        .enumerate()
+        .map(|(i, line)| {
+            if parse_bindings(line, false).is_ok() {
+                return line;
+            }
+            let name = line.split('=').next().unwrap_or("").trim();
+            let default = DEFAULT_BINDINGS_INI.lines().find(|l| {
+                l.split_once('=').is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+            });
+            bad.push(format!("line {}: {}", i + 1, line.trim()));
+            default.unwrap_or("")
+        })
+        .collect();
+    (lines.join("\n"), bad)
+}
+
+/// Parses `file` past the lines that do not parse ([`repaired`]), which are
+/// logged.
+fn parse_tolerant(file: &str, live: bool) -> Result<Bindings, String> {
+    if let Ok(b) = parse_bindings(file, live) {
+        return Ok(b);
+    }
+    let (text, bad) = repaired(file);
+    for line in &bad {
+        tracing::warn!("bindings.ini: not understood, its default used: {line}");
+    }
+    parse_bindings(&text, live)
 }
 
 fn parse_bindings(file: &str, live: bool) -> Result<Bindings, String> {
@@ -827,7 +872,7 @@ struct LiveStore {
 }
 
 /// Resolves an existing `bindings.ini` (env override -> package root -> exe dir ->
-/// `%LOCALAPPDATA%\larp`), or picks where to auto-create one when none exists.
+/// `%LOCALAPPDATA%\Shake`), or picks where to auto-create one when none exists.
 fn resolve_bindings_path(
     env_path: Option<PathBuf>,
     exe_dir: Option<&Path>,
@@ -851,7 +896,7 @@ fn resolve_bindings_path(
         candidates.push(dir.join("bindings.ini"));
     }
     if let Some(lad) = local_app_data {
-        candidates.push(lad.join("larp").join("bindings.ini"));
+        candidates.push(lad.join("Shake").join("bindings.ini"));
     }
     for cand in &candidates {
         if cand.is_file() {
@@ -859,7 +904,7 @@ fn resolve_bindings_path(
         }
     }
     // None exist yet: prefer package root if `larp.exe` lives in `bin\` beside
-    // `options.ini` or `series-x.cmd`, else beside `larp.exe`, else `%LOCALAPPDATA%\larp`.
+    // `options.ini` or `series-x.cmd`, else beside `larp.exe`, else `%LOCALAPPDATA%\Shake`.
     if let Some(root) = parent_root
         && (root.join("options.ini").is_file() || root.join("series-x.cmd").is_file())
     {
@@ -869,7 +914,7 @@ fn resolve_bindings_path(
         return (dir.join("bindings.ini"), false);
     }
     if let Some(lad) = local_app_data {
-        return (lad.join("larp").join("bindings.ini"), false);
+        return (lad.join("Shake").join("bindings.ini"), false);
     }
     (PathBuf::from("bindings.ini"), false)
 }
@@ -907,7 +952,7 @@ fn store() -> Option<&'static LiveStore> {
             }
             let (mut path, exists) = configured_path();
             let raw_text = if exists {
-                match std::fs::read_to_string(&path) {
+                match crate::textfile::read(&path) {
                     Ok(s) => s,
                     Err(e) => {
                         tracing::warn!(file = %path.display(), "mouse and keyboard: off, bindings.ini does not read: {e}");
@@ -919,7 +964,7 @@ fn store() -> Option<&'static LiveStore> {
                 // without a pre-copied bindings.ini.
                 if let Err(e) = save_atomic(&path, DEFAULT_BINDINGS_INI) {
                     if let Some(base) = fallback_base() {
-                        let fallback = base.join("larp").join("bindings.ini");
+                        let fallback = base.join("Shake").join("bindings.ini");
                         if save_atomic(&fallback, DEFAULT_BINDINGS_INI).is_ok() {
                             path = fallback;
                             tracing::info!(file = %path.display(), "mouse and keyboard: created default bindings.ini");
@@ -934,7 +979,7 @@ fn store() -> Option<&'static LiveStore> {
                 }
                 DEFAULT_BINDINGS_INI.to_owned()
             };
-            match parse(&raw_text) {
+            match parse_tolerant(&raw_text, false) {
                 Ok(b) if !b.enabled => {
                     tracing::info!(file = %path.display(), "mouse and keyboard: off (Enabled = 0 in bindings.ini)");
                     None
@@ -1038,7 +1083,7 @@ fn watch_bindings() {
         loop {
             std::thread::sleep(Duration::from_millis(300));
             let revision = CONFIG_REV.load(Acquire);
-            let Some(text) = watch.observe(revision, std::fs::read_to_string(path).ok()) else {
+            let Some(text) = watch.observe(revision, crate::textfile::read(path).ok()) else {
                 continue;
             };
             let mut raw = live.raw_text.lock().unwrap_or_else(|e| e.into_inner());
@@ -1065,13 +1110,13 @@ fn watch_bindings() {
 fn save_edit(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<PathBuf, String> {
     let live = store().ok_or("bindings.ini not active")?;
     let mut raw = live.raw_text.lock().unwrap_or_else(|e| e.into_inner());
-    let disk = match std::fs::read_to_string(&live.path) {
+    let disk = match crate::textfile::read(&live.path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => raw.clone(),
         Err(e) => return Err(e.to_string()),
     };
     let text = edit(&disk)?;
-    let bindings = parse_bindings(&text, true)?;
+    let bindings = parse_tolerant(&text, true)?;
     save_atomic(&live.path, &text).map_err(|e| e.to_string())?;
     live.publish(&mut raw, text, bindings);
     Ok(live.path.clone())
@@ -1079,7 +1124,7 @@ fn save_edit(edit: impl FnOnce(&str) -> Result<String, String>) -> Result<PathBu
 
 fn mutate_key(key_name: &str, aliases: &[&str], value: &str) -> Result<PathBuf, String> {
     save_edit(|text| {
-        parse_bindings(text, true)?;
+        parse_tolerant(text, true)?;
         Ok(upsert_ini_key(text, key_name, aliases, value))
     })
 }
@@ -1099,8 +1144,8 @@ pub fn prompt_mode() -> PromptMode {
         if !exists {
             return PromptMode::Auto;
         }
-        std::fs::read_to_string(path).ok()
-            .and_then(|text| parse(&text).ok())
+        crate::textfile::read(&path).ok()
+            .and_then(|text| parse_tolerant(&text, false).ok())
             .map_or(PromptMode::Auto, |b| controller_prompts(&b))
     })
 }
@@ -1608,6 +1653,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let mut pid = 0;
     unsafe { wm::GetWindowThreadProcessId(hwnd, &mut pid) };
     if MENU_OPEN.load(Relaxed) || hwnd.is_null() || pid != std::process::id() {
+        CLICKED.store(0, Relaxed);
         crate::mouselook::set_captured(hwnd, false);
         crate::mouselook::set_right_stick_override(false);
         crate::mouselook::set_stick_routed(false);
@@ -1648,6 +1694,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     FOCUS_CLICK.fetch_and(physical, Relaxed);
     SWALLOWED.fetch_and(physical, Relaxed);
     let swallowed = ignored_buttons() & physical;
+    let clicked = CLICKED.swap(0, Relaxed) & !ignored_buttons();
     let ui_pad = super::menumouse::pad(ui, physical);
     let now = Instant::now();
     static START: OnceLock<Instant> = OnceLock::new();
@@ -1656,7 +1703,7 @@ pub(super) fn sample(keys: &[KeyState]) -> Option<PadState> {
     let held = |vk: u8| match vk {
         _ if ui != UiMode::None && (is_mouse_button(vk) || vk == WHEEL_UP || vk == WHEEL_DOWN) => false,
         WHEEL_UP | WHEEL_DOWN => wheel_key == Some(vk),
-        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && (latched(vk) || physical & (1 << vk) != 0),
+        _ if is_mouse_button(vk) => swallowed & (1 << vk) == 0 && (latched(vk) || (physical | clicked) & (1 << vk) != 0),
         _ => key_held(keys, vk),
     };
 
@@ -2151,15 +2198,28 @@ mod tests {
         assert_eq!(recovered.aim.sensitivity, Some(0.0012));
     }
 
+    #[test]
+    fn one_typo_costs_one_default_not_the_keyboard() {
+        let file = "MoveUp = Uparow\nMoveDown = K\nnot a line\nSensitivity = fast\n";
+        assert!(parse_bindings(file, false).is_err());
+        let (_, bad) = repaired(file);
+        assert_eq!(bad, ["line 1: MoveUp = Uparow", "line 3: not a line", "line 4: Sensitivity = fast"]);
+        let b = parse_tolerant(file, false).unwrap();
+        let default = parse(DEFAULT_BINDINGS_INI).unwrap();
+        assert_eq!(b.axes[5], default.axes[5]);
+        assert_eq!(b.axes[4], vec![b'K']);
+        assert_eq!(b.sensitivity, default.sensitivity);
+    }
+
     // Run in a child so the process-wide store and watcher use a private file.
     #[test]
     fn watch_external_saves() {
-        if std::env::var_os("VODKA_TEST_BINDINGS_CHILD").is_none() {
-            let path = std::env::temp_dir().join(format!("vodka-bindings-{}.ini", std::process::id()));
+        if std::env::var_os("SHAKE_TEST_BINDINGS_CHILD").is_none() {
+            let path = std::env::temp_dir().join(format!("shake-bindings-{}.ini", std::process::id()));
             save_atomic(&path, "MoveUp = W\n").unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "modules::gameinput::mnk::tests::watch_external_saves"])
-                .env("VODKA_TEST_BINDINGS_CHILD", &path)
+                .env("SHAKE_TEST_BINDINGS_CHILD", &path)
                 .env("LARP_MNK", "1")
                 .env("LARP_MNK_BINDINGS", &path)
                 .status()
@@ -2168,7 +2228,7 @@ mod tests {
             assert!(status.success());
             return;
         }
-        let path = PathBuf::from(std::env::var_os("VODKA_TEST_BINDINGS_CHILD").unwrap());
+        let path = PathBuf::from(std::env::var_os("SHAKE_TEST_BINDINGS_CHILD").unwrap());
         assert_eq!(path, PathBuf::from(std::env::var_os("LARP_MNK_BINDINGS").unwrap()));
         assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
         let forward = || load_bindings().unwrap().axes[5].clone();
@@ -2176,9 +2236,12 @@ mod tests {
         std::fs::write(&path, "MoveUp = bogus\n").unwrap();
         std::thread::sleep(Duration::from_millis(800));
         assert_eq!(forward(), vec![b'W']);
-        let initial = crate::mouselook::sensitivity();
-        assert!(set_aim_sensitivity(0.0014).is_err());
-        assert_eq!(crate::mouselook::sensitivity(), initial);
+        // A change made in the menu is saved past the line that does not
+        // parse, which stays in the file and takes its default.
+        set_aim_sensitivity(0.0014).unwrap();
+        assert_eq!(crate::mouselook::sensitivity(), 0.0014);
+        assert_eq!(forward(), parse(DEFAULT_BINDINGS_INI).unwrap().axes[5]);
+        assert!(std::fs::read_to_string(&path).unwrap().contains("MoveUp = bogus"));
         save_atomic(&path, "MoveUp = Z\nAimSensitivity = 0.0012\n").unwrap();
         let start = Instant::now();
         while forward() != vec![b'Z'] {

@@ -60,6 +60,10 @@ pub enum Target {
     /// One of the title's screen effects ([`ScreenEffect`]): 0 left out, 1 kept (the
     /// title's own look).
     ScreenEffect(ScreenEffect),
+    /// How exactly the replacement shaders compute lighting, shadows and
+    /// reflections (`larp_gpu::shader_replace`): 1 as the console, 0 as the
+    /// driver finds fastest.
+    ShaderPrecision,
     /// A size, two u32 fields of the title's settings block: the width at
     /// `width_at`, the height at `height_at`. Its choices' values are
     /// [`size`]'s.
@@ -97,6 +101,7 @@ impl Target {
             Target::TextureDetail => Some("full"),
             Target::FirstPerson => Some("off"),
             Target::ScreenEffect(_) => Some("on"),
+            Target::ShaderPrecision => Some("exact"),
             Target::DisplayMode => Some("borderless"),
             Target::Hdr => Some("off"),
             Target::DrawScale | Target::CrowdDensity | Target::TrafficDensity => Some("100%"),
@@ -120,6 +125,7 @@ impl Target {
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::ScreenEffect(_)
+            | Target::ShaderPrecision
             | Target::DisplayMode
             | Target::Hdr
             | Target::CrowdDensity
@@ -499,7 +505,7 @@ pub const SETTINGS: &[Setting] = &[
         key: "frame_generator",
         page: Page::Picture,
         label: "Frame generator",
-        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside vodka.exe; takes effect on restart).",
+        about: "What generates the pictures between the title's frames: NVIDIA DLSS frame generation (Streamline; RTX 40/50 or MFG-Unlocker), AMD FSR (2x on any card), or Intel XeSS (2x on NVIDIA/AMD, 2x-4x on Intel Arc; libxess_fg.dll + libxell.dll in xess\\ beside shake.exe; takes effect on restart).",
         target: Target::FrameGenerator,
         choices: &[c("dlss", 1.0), c("fsr", 2.0), c("xess", 3.0)],
         when: When::Now,
@@ -534,6 +540,16 @@ pub const SETTINGS: &[Setting] = &[
         choices: &[c("full", 0.0), c("1 level down", 1.0), c("2 levels down", 2.0)],
         when: When::Now,
         env: Some("LARP_TEXTURE_DETAIL"),
+    },
+    Setting {
+        key: "shader_precision",
+        page: Page::Picture,
+        label: "Lighting precision",
+        about: "Exact: lighting, shadows, reflections and fog computed as on the console. Fast: rounded by the driver for speed; can add noise and light leaks.",
+        target: Target::ShaderPrecision,
+        choices: &[c("exact", 1.0), c("fast", 0.0)],
+        when: When::Start("the lighting shaders are read once, at start"),
+        env: Some("LARP_SHADER_PRECISION"),
     },
     Setting {
         key: "depth_of_field",

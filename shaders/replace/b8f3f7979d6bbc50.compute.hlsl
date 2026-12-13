@@ -1,3 +1,6 @@
+#ifdef FAST_MATH // shaders/replace/README.md
+#define precise
+#endif
 // b8f3f7979d6bbc50, compute: CS_WriteRasterClassificationResults_71bbdf9d_Wrapped. Sorts the screen's 16 x 16
 // tiles into the lists of their classes: one thread a tile, 1024 a group (16 console waves of 64).
 //
@@ -130,8 +133,8 @@ uint view_shift(uint e) { return view_shifts.Load(min(e, 2097151u) << 2u); }
 // (0x6c-0x74), the quotient (0x78) and two corrections (0x98-0xc4).
 void divide(uint n, uint d, out uint q, out uint r)
 {
-    float rd = 1.0f / float(d);
-    float rds = 4294966784.0f * rd;
+    precise float rd = 1.0f / float(d);
+    precise float rds = 4294966784.0f * rd;
     uint e = uint(rds);
     q = uint((uint64_t(n) * uint64_t(e + uint((uint64_t(e) * uint64_t((0u - d) * e)) >> 32ull))) >> 32ull);
     r = n - q * d;

@@ -33,7 +33,7 @@ use larp_game::hooks::SettingsManager;
 use larp_game::settings::{BLOCK_SIZE, Kind, SETTINGS, ScreenEffect, Setting, Target, When, size, size_of};
 
 pub use menu::{
-    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP, input,
+    BACK, CONFIRM, DOWN, FIRST_PERSON, LEFT, NEXT_PAGE, PREV_PAGE, RIGHT, TOGGLE, UP,
     input_with_keys,
 };
 
@@ -201,7 +201,7 @@ fn env(s: &Setting) -> Option<(String, f64)> {
             _ => None,
         },
         // One of the option's own values, by its text.
-        Target::Reflex => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
+        Target::Reflex | Target::ShaderPrecision => s.choices.iter().find(|c| c.text.eq_ignore_ascii_case(text.trim())).map(|c| c.value),
         Target::FrameWarp => larp_gpu::framewarp::Mode::parse(&text).map(|m| f64::from(m as u8)),
         // The same, or the variable's numbers: 0 none, 1 or 2 one picture
         // to each frame, 3 two, 4 three.
@@ -284,6 +284,8 @@ fn ours(target: Target, value: Option<f64>) {
                 ScreenEffect::AimVignette => {}
             }
         }
+        // Read once, when the replacements are (`shader_replace::open`).
+        Target::ShaderPrecision => larp_gpu::shader_replace::ask_fast(value == Some(0.0)),
         // Borderless fullscreen by default unless windowed is chosen.
         Target::DisplayMode => larp_gpu::ask_display_mode(value.is_none_or(|v| v >= 0.5)),
         Target::Hdr => larp_gpu::hdr::ask_hdr(value.is_some_and(|v| v >= 0.5)),
@@ -311,6 +313,7 @@ fn ours_status(target: Target) -> String {
         Target::TrafficDensity => crate::population::traffic_status(),
         Target::FirstPerson
         | Target::ScreenEffect(_)
+        | Target::ShaderPrecision
         | Target::DrawScale
         | Target::Field { .. }
         | Target::OutputSize { .. } => String::new(),
@@ -328,7 +331,7 @@ fn save(path: &Path, text: &str) -> std::io::Result<()> {
 /// if there is none, and says in the log what it changes. Call before the
 /// title runs.
 pub fn load(path: PathBuf) {
-    let text = match std::fs::read_to_string(&path) {
+    let text = match crate::textfile::read(&path) {
         Ok(text) => text,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let text = file::default_text();
@@ -638,6 +641,7 @@ unsafe fn get(block: *const u8, target: Target) -> Option<f64> {
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::ScreenEffect(_)
+            | Target::ShaderPrecision
             | Target::DisplayMode
             | Target::Hdr
             | Target::DrawScale
@@ -674,6 +678,7 @@ unsafe fn put(block: *mut u8, target: Target, v: f64) {
             | Target::TextureDetail
             | Target::FirstPerson
             | Target::ScreenEffect(_)
+            | Target::ShaderPrecision
             | Target::DisplayMode
             | Target::Hdr
             | Target::DrawScale
@@ -1215,8 +1220,8 @@ mod tests {
         ours(def.target, Some(0.0));
 
         let press = |action| {
-            assert!(input(action, true));
-            input(0, false);
+            assert!(input_with_keys(action, 0, &[]));
+            input_with_keys(0, 0, &[]);
         };
         press(TOGGLE);
         press(CONFIRM);

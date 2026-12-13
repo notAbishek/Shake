@@ -150,8 +150,31 @@ fn prune(p: &mut Paging, retired: &mut Vec<ID3D12Resource>) {
 /// kept alive until the GPU completes the batch.
 pub(crate) unsafe fn execute(queue: &ID3D12CommandQueue, lists: &[Option<ID3D12CommandList>]) {
     gate(queue);
+    let _apart = PACED.load(Ordering::Acquire).then(presenting);
     // SAFETY: the caller meets ExecuteCommandLists' requirements.
     unsafe { queue.ExecuteCommandLists(lists) };
+}
+
+/// The frame pacer presents from a thread of its own ([`present_apart`]).
+static PACED: AtomicBool = AtomicBool::new(false);
+
+fn presenting() -> std::sync::MutexGuard<'static, ()> {
+    static PRESENTING: Mutex<()> = Mutex::new(());
+    PRESENTING.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// From now on [`execute`] and [`present_apart`] keep out of each other's
+/// way. Call before the pacer starts.
+pub(crate) fn paced() {
+    PACED.store(true, Ordering::Release);
+}
+
+/// Runs the pacer's `Present` while nothing is sent to a queue. NVIDIA's
+/// driver crashed (`nvwgf2umx.dll`) when one thread presented while another
+/// submitted (LarpCity #4785, #2568, #5673).
+pub(crate) fn present_apart<T>(present: impl FnOnce() -> T) -> T {
+    let _apart = presenting();
+    present()
 }
 
 fn gate(queue: &ID3D12CommandQueue) {

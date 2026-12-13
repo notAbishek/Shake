@@ -82,6 +82,9 @@ struct Tally {
     /// accesses (`emit::HostShader::lds_meetings`), and their meetings made and left out.
     lds_split: usize,
     lds_meetings: [usize; 2],
+    /// Programs emitted that read constant views of their tables through root views of their own
+    /// (`emit::HostShader::direct_constants`), and those views.
+    direct: [usize; 2],
     /// Reason → programs stopped by it, and the first one.
     failed: BTreeMap<String, (usize, String)>,
     /// With `--list`: one line per program and outcome.
@@ -149,6 +152,9 @@ impl Tally {
         self.live_quad_kills[1] += other.live_quad_kills[1];
         self.live_quads_before += other.live_quads_before;
         self.lds_split += other.lds_split;
+        for (a, b) in self.direct.iter_mut().zip(other.direct) {
+            *a += b;
+        }
         self.lds_meetings[0] += other.lds_meetings[0];
         self.lds_meetings[1] += other.lds_meetings[1];
         for (k, n) in other.exports {
@@ -297,6 +303,10 @@ pub fn run(
         "LDS meetings {} compute programs whose console waves are two host waves meeting around their \
          LDS accesses: {} meetings made, {} left out where no LDS write lies since they met (listed with --list)",
         t.lds_split, t.lds_meetings[0], t.lds_meetings[1]
+    );
+    println!(
+        "root views   {} programs read {} constant views of their tables through root views of their own",
+        t.direct[0], t.direct[1]
     );
     let [_, refused, untranslated] = shader_replace::counts();
     println!(
@@ -473,7 +483,10 @@ fn translate_program(
             if let (Some(r), Some(i), Some(s)) = (res, raised, structured) {
                 let label = || format!("{} {:?}", example(), p.stage);
                 *counter(t, p.stage, 0) += 1;
-                match emit::emit(container, p, &program, &s, &i, &r) {
+                // A program with a replacement is translated for that, as the layer does.
+                let lists = shader_replace::stage_name(p.stage).is_some_and(|stage| shader_replace::has(hash, stage));
+                let emit = || emit::emit(container, p, &program, &s, &i, &r);
+                match if lists { emit::through_lists(emit) } else { emit() } {
                     Ok(mut shader) => {
                         *counter(t, p.stage, 1) += 1;
                         emitted = true;
@@ -489,6 +502,16 @@ fn translate_program(
                                     label()
                                 ));
                             }
+                        }
+                        t.direct[0] += usize::from(!shader.direct_constants.is_empty());
+                        t.direct[1] += shader.direct_constants.len();
+                        if t.list && !shader.direct_constants.is_empty() {
+                            let views: Vec<_> = shader
+                                .direct_constants
+                                .iter()
+                                .map(|d| format!("t{}={}/{}:{}", d.root_slot, d.table_param, d.entry, d.end))
+                                .collect();
+                            t.lines.push(format!("{}  root views (t=table/entry:bytes): {}", label(), views.join(" ")));
                         }
                         let [made, left] = shader.lds_meetings;
                         if made + left > 0 {
@@ -1055,6 +1078,7 @@ pub fn prepare_shaders(
         let _ = std::io::stdout().flush();
     }
 
+    larp_gpu::shader_cache::flush();
     let (hits, misses) = larp_hle::modules::d3d12x::shader_cache_stats();
     println!(
         "prepared     {}/{total} shaders ({hits} cached, {misses} newly translated, {} pipelines, {} skipped)",
@@ -1126,7 +1150,7 @@ mod tests {
     #[test]
     fn scan_revisits_only_shader_files_and_keeps_duplicate_sources_as_fallbacks() -> std::io::Result<()> {
         let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("vodka-scan-{}-{nonce}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("shake-scan-{}-{nonce}", std::process::id()));
         std::fs::create_dir(&root)?;
         let mut shader = [0u8; 32];
         shader[..4].copy_from_slice(b"DXBC");
@@ -1159,7 +1183,7 @@ mod tests {
     #[test]
     fn scan_finds_packed_shaders_in_nested_files() -> std::io::Result<()> {
         let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
-        let root = std::env::temp_dir().join(format!("vodka-packed-{}-{nonce}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("shake-packed-{}-{nonce}", std::process::id()));
         let dir = root.join("nested");
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("archive");

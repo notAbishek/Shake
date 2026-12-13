@@ -29,6 +29,36 @@ pub const TOGGLE: u32 = 0x100;
 pub const FIRST_PERSON: u32 = 0x200;
 
 const DIRECTIONS: u32 = UP | DOWN | LEFT | RIGHT;
+/// The longest the title's input stays off after the menu closes or a key
+/// is rebound: enough to let go of a pad's chord slowly, short enough that
+/// a stuck key cannot lock the player out.
+const SWALLOW_MAX: Duration = Duration::from_secs(2);
+
+/// What was held when the menu closed: the title gets no input until that
+/// is let go, or for [`SWALLOW_MAX`]. Only digital presses count, and only
+/// those: a drifting stick or a key pressed since must not keep the title's
+/// input off. (LarpCity #1254, GPL-3.0-or-later.)
+struct Swallow {
+    actions: u32,
+    buttons: u32,
+    vks: Vec<u8>,
+    deadline: Instant,
+}
+
+impl Swallow {
+    fn start(actions: u32, buttons: u32, vks: &[u8], now: Instant) -> Self {
+        // A stick also makes directions; a d-pad and the arrow keys are in
+        // `buttons` and `vks`.
+        Self { actions: actions & !DIRECTIONS, buttons, vks: vks.to_vec(), deadline: now + SWALLOW_MAX }
+    }
+
+    fn active(&self, actions: u32, buttons: u32, vks: &[u8], now: Instant) -> bool {
+        now < self.deadline
+            && (actions & self.actions != 0
+                || buttons & self.buttons != 0
+                || self.vks.iter().any(|vk| vks.contains(vk)))
+    }
+}
 /// A direction held repeats after this, then this often.
 const REPEAT_AFTER: Duration = Duration::from_millis(350);
 const REPEAT_EVERY: Duration = Duration::from_millis(90);
@@ -116,14 +146,17 @@ pub(super) struct Menu {
     edit: Option<usize>,
     /// While listening for a key or Mouse1..Mouse5 click to rebind.
     rebind: Option<Rebind>,
-    /// Swallow keys until all keys are released after a rebind finishes.
-    rebind_swallow: bool,
+    /// Takes no action until what finished a rebind is let go.
+    rebind_swallow: Option<Swallow>,
     /// What was held at the last poll.
     held: u32,
     /// The direction repeating and when it repeats next.
     repeat: Option<(u32, Instant)>,
-    /// Closed, and the title gets nothing until all is let go.
-    swallow: bool,
+    /// Closed, and the title gets nothing until what closed it is let go.
+    swallow: Option<Swallow>,
+    /// The pad buttons and keys down at the last poll.
+    buttons: u32,
+    vks: Vec<u8>,
     /// A line for the next panel (status / feedback note).
     note: Option<String>,
 }
@@ -165,19 +198,18 @@ fn step_choice(def: &larp_game::settings::Setting, from: usize, step: usize, n: 
     at
 }
 
-/// The menu's share of a poll of the input (without raw keyboard keys).
-pub fn input(held: u32, anything: bool) -> bool {
-    input_with_keys(held, anything, &[])
-}
-
-/// The menu's share of a poll of the input: `held` actions, `anything` pressed,
-/// and `raw_vks` (currently held keyboard virtual keys for live key rebinding).
-/// Returns true if the title is to get no input from this poll.
-pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
+/// The menu's share of a poll of the input: `held` actions, the pad's
+/// `buttons`, and `raw_vks` (currently held keyboard virtual keys, also for
+/// live key rebinding). Returns true if the title is to get no input from
+/// this poll.
+pub fn input_with_keys(held: u32, buttons: u32, raw_vks: &[u8]) -> bool {
     let mut guard = state();
     let Some(s) = guard.as_mut() else {
         return false;
     };
+    s.menu.buttons = buttons;
+    s.menu.vks.clear();
+    s.menu.vks.extend_from_slice(raw_vks);
 
     // While listening for a rebind, capture the next keyboard key or Mouse1..Mouse5 click.
     if s.menu.open
@@ -206,7 +238,7 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
                 return true;
             }
             s.menu.rebind = None;
-            s.menu.rebind_swallow = true;
+            s.menu.rebind_swallow = Some(Swallow::start(held, buttons, raw_vks, Instant::now()));
             let meta = mnk::CONTROLS[rb.control_idx];
             if vk == 0x1B /* Esc */ {
                 s.menu.note = Some("Rebind cancelled.".to_owned());
@@ -236,10 +268,12 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
         return true;
     }
 
-    if s.menu.open && s.menu.rebind_swallow {
+    if s.menu.open
+        && let Some(swallow) = &s.menu.rebind_swallow
+    {
         let _ = mnk::take_rebind_mouse_vk();
-        if raw_vks.is_empty() && held == 0 {
-            s.menu.rebind_swallow = false;
+        if !swallow.active(held, buttons, raw_vks, Instant::now()) {
+            s.menu.rebind_swallow = None;
         }
         s.menu.held = held;
         return true;
@@ -260,16 +294,16 @@ pub fn input_with_keys(held: u32, anything: bool, raw_vks: &[u8]) -> bool {
             close(s);
         } else {
             s.menu.open = true;
-            s.menu.swallow = false;
+            s.menu.swallow = None;
             show(s);
         }
         return true;
     }
     if !s.menu.open {
-        if s.menu.swallow && anything {
+        if s.menu.swallow.as_ref().is_some_and(|w| w.active(held, buttons, raw_vks, Instant::now())) {
             return true;
         }
-        s.menu.swallow = false;
+        s.menu.swallow = None;
         return false;
     }
     let now = Instant::now();
@@ -300,10 +334,10 @@ fn close(s: &mut State) {
     s.menu.open = false;
     s.menu.edit = None;
     s.menu.rebind = None;
-    s.menu.rebind_swallow = false;
+    s.menu.rebind_swallow = None;
     s.menu.repeat = None;
     s.menu.note = None;
-    s.menu.swallow = true;
+    s.menu.swallow = Some(Swallow::start(s.menu.held, s.menu.buttons, &s.menu.vks, Instant::now()));
     overlay::hide();
 }
 
@@ -981,6 +1015,23 @@ fn show(s: &State) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_closed_menu_gives_the_input_back() {
+        let now = Instant::now();
+        let ms = |n| now + Duration::from_millis(n);
+        // Closed with a pad's chord: until those buttons are up, and no other.
+        let chord = Swallow::start(TOGGLE, 0x3, &[], now);
+        assert!(chord.active(TOGGLE, 0x3, &[], ms(100)));
+        assert!(chord.active(0, 0x2, &[], ms(200)));
+        assert!(!chord.active(0, 0x4, &[], ms(300)));
+        // A drifting stick reads as a direction, before and after the close.
+        let drift = Swallow::start(BACK | UP, 0, &[0x1B], now);
+        assert!(drift.active(BACK | UP, 0, &[0x1B], ms(100)));
+        assert!(!drift.active(UP, 0, &[], ms(200)));
+        // A key that never comes up.
+        assert!(!drift.active(BACK, 0, &[0x1B], now + SWALLOW_MAX));
+    }
 
     /// The screen effects' help texts carry their warnings: each is shown whole in the
     /// panel's rows for it, and each label fits before the value's column.

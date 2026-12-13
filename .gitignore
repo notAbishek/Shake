@@ -33,3 +33,6 @@ node_modules/
 /logs/
 /saves/
 /storage/
+
+# Reference clones of the projects Shake is built from.
+/upstream/

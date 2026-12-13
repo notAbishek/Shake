@@ -1057,6 +1057,19 @@ fn alias_pool_high() -> bool {
     })
 }
 
+/// Whether the targets the title's water passes write in part are cleared
+/// where the title discards them (`crate::resource::HostTexture::wiped`;
+/// `LARP_ALIAS_WIPE`: unset or anything but `0` is on).
+pub(crate) fn wipes() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| {
+        let on = std::env::var_os("LARP_ALIAS_WIPE")
+            .is_none_or(|v| v.to_str().map(str::trim) != Some("0"));
+        tracing::info!(on, "alias pool: the water's shared targets are cleared where the title discards them (LARP_ALIAS_WIPE)");
+        on
+    })
+}
+
 /// Whether alias-pool host overlaps are bounded to each pair's common console bytes
 /// (`LARP_ALIAS_OVERLAP_LIMIT`: unset or anything but `0` is on; issue #215 / larpcity #1816).
 fn alias_overlap_limit() -> bool {

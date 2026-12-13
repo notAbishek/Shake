@@ -1320,6 +1320,67 @@ pub fn global_tables(blake3_hex: &str, base: usize) {
     }
 }
 
+/// `postfx_update_q` as it was; where the title keeps the current base of
+/// the frame heaps the CPU writes; and that they were all found laid out.
+static LOADING_POSTFX: AtomicUsize = AtomicUsize::new(0);
+static FRAME_HEAP_BASES: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+static FRAME_HEAPS_LAID: AtomicBool = AtomicBool::new(false);
+
+/// Every base in `bases` (addresses of the title's globals) is set. The
+/// layout stores each heap's size before its base, and the flips only ever
+/// store another buffer's, so once true this stays true.
+fn frame_heaps_laid(bases: &[AtomicUsize; 3]) -> bool {
+    bases.iter().all(|at| {
+        // SAFETY: the title's globals in its mapped image, eight aligned
+        // bytes each, stored in [`loading_postfx`] before the detour.
+        unsafe { (at.load(Ordering::Relaxed) as *const usize).read_volatile() != 0 }
+    })
+}
+
+/// In place of `postfx_update_q(object, bind)`: nothing until the frame
+/// heaps are laid out, then the function. Its caller makes no call at all
+/// while the object does not exist, so a frame without it is one the
+/// title draws at every start.
+extern "system" fn loading_postfx_updating(object: usize, bind: u64) -> u64 {
+    if !FRAME_HEAPS_LAID.load(Ordering::Relaxed) {
+        if !frame_heaps_laid(&FRAME_HEAP_BASES) {
+            static SAID: AtomicBool = AtomicBool::new(false);
+            if !SAID.swap(true, Ordering::Relaxed) {
+                tracing::info!("hook: a loading frame came before the title's frame heaps; its post effects wait for them");
+            }
+            return 0;
+        }
+        FRAME_HEAPS_LAID.store(true, Ordering::Relaxed);
+    }
+    // SAFETY: the function as it was, its two integer arguments.
+    let original: extern "system" fn(usize, u64) -> u64 =
+        unsafe { std::mem::transmute(LOADING_POSTFX.load(Ordering::Acquire)) };
+    original(object, bind)
+}
+
+/// Detours the post effects' update in the image at `base`, if it is a
+/// build we have it for, so that a loading frame does not allocate from
+/// the frame heaps before the start job that lays them out has run. Call
+/// before the title runs.
+pub fn loading_postfx(blake3_hex: &str, base: usize) {
+    const WITHOUT: &str = "a start may break at title+0x31f50 (0x80000003), now and then";
+    let hooks = larp_game::hooks::hooks(blake3_hex);
+    let (Some(f), Some(events)) = (hooks.and_then(|h| h.loading_postfx), hooks.and_then(|h| h.heap_events.as_ref())) else {
+        tracing::warn!("hook: none for this build (loading post effects): {WITHOUT}");
+        return;
+    };
+    let heaps = &events.frame_heaps;
+    for (at, &heap) in FRAME_HEAP_BASES.iter().zip(&heaps.written_back) {
+        at.store(base + heaps.base + size_of::<usize>() * heap, Ordering::Relaxed);
+    }
+    // SAFETY: the table is for this exact image (its hash), mapped at
+    // `base`, and no title code runs yet.
+    match unsafe { larp_loader::detour(base + f.rva, f.entry, f.rip_relative, loading_postfx_updating as *const () as usize, &LOADING_POSTFX) } {
+        Ok(()) => tracing::info!("hook: loading frames wait for the title's frame heaps"),
+        Err(e) => tracing::warn!("hook: postfx_update_q at title+{:#x} not placed: {e}; {WITHOUT}", f.rva),
+    }
+}
+
 /// The two fill functions as they were (graphics, async compute).
 static TABLE_FILLS: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
 
@@ -2887,6 +2948,36 @@ pub fn population(blake3_hex: &str, base: usize) {
     }
     larp_hle::population::mark_hooked(crowd_ok, traffic_ok);
     larp_hle::population::set_hook_targets(&HOOK_CROWD_CAP, &HOOK_CROWD, &HOOK_TRAFFIC);
+}
+
+#[cfg(test)]
+mod loading_postfx_tests {
+    use super::*;
+
+    #[test]
+    fn loading_post_effects_wait_until_every_frame_heap_is_laid_out() {
+        static CALLS: std::sync::Mutex<Vec<(usize, u64)>> = std::sync::Mutex::new(Vec::new());
+        extern "system" fn original(object: usize, bind: u64) -> u64 {
+            CALLS.lock().unwrap().push((object, bind));
+            7
+        }
+        // The title's three globals, as an image starts: all zero.
+        static BASES: [AtomicUsize; 3] = [const { AtomicUsize::new(0) }; 3];
+        for (at, base) in FRAME_HEAP_BASES.iter().zip(&BASES) {
+            at.store(base.as_ptr() as usize, Ordering::Relaxed);
+        }
+        LOADING_POSTFX.store(original as *const () as usize, Ordering::Release);
+
+        // The layout sets one base after the other: no call before the last.
+        for base in &BASES {
+            assert_eq!(loading_postfx_updating(1, 1), 0);
+            base.store(0x1000, Ordering::Relaxed);
+        }
+        assert!(CALLS.lock().unwrap().is_empty());
+        assert_eq!(loading_postfx_updating(2, 1), 7);
+        assert_eq!(loading_postfx_updating(3, 0), 7);
+        assert_eq!(*CALLS.lock().unwrap(), [(2, 1), (3, 0)]);
+    }
 }
 
 #[cfg(test)]

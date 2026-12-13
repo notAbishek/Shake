@@ -20,7 +20,7 @@ use std::alloc::Layout;
 use std::collections::{BTreeMap, VecDeque};
 use std::ffi::c_void;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, RwLock, RwLockReadGuard};
 use std::time::{Duration, Instant};
 
 use super::xasync::E_INVALIDARG;
@@ -59,7 +59,51 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 struct Block {
     size: usize,
     apu: u32,
+    backing: Arc<Backing>,
+}
+
+/// A block's host memory. The heap and every [`HeapSlice`] into it hold it:
+/// the title may free a voice's block while a decoder thread is in it.
+struct Backing {
+    ptr: *mut u8,
     layout: Layout,
+}
+
+// SAFETY: host memory the title and the audio hardware share, as on the
+// console; only the last owner frees it.
+unsafe impl Send for Backing {}
+// SAFETY: as above.
+unsafe impl Sync for Backing {}
+
+impl Drop for Backing {
+    fn drop(&mut self) {
+        // SAFETY: allocated by `heap_alloc` with this layout, and nothing
+        // else refers to it.
+        unsafe { std::alloc::dealloc(self.ptr, self.layout) };
+    }
+}
+
+/// Bytes of a heap block, which stay allocated while this lives.
+struct HeapSlice {
+    _backing: Arc<Backing>,
+    at: *mut u8,
+    len: usize,
+}
+
+impl std::ops::Deref for HeapSlice {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        // SAFETY: inside the block `_backing` keeps, which the title and the
+        // audio hardware share like on the console.
+        unsafe { std::slice::from_raw_parts(self.at, self.len) }
+    }
+}
+
+impl std::ops::DerefMut for HeapSlice {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as above.
+        unsafe { std::slice::from_raw_parts_mut(self.at, self.len) }
+    }
 }
 
 struct Heap {
@@ -130,7 +174,7 @@ fn heap_alloc(size: usize, align: usize) -> Option<(*mut u8, u32)> {
         return None;
     }
     heap.blocks
-        .insert(ptr as usize, Block { size, apu, layout });
+        .insert(ptr as usize, Block { size, apu, backing: Arc::new(Backing { ptr, layout }) });
     heap.by_apu.insert(apu, ptr as usize);
     // The big ones are named in the log: they are the title's audio memory
     // given out of our allocator, which the memory line counts as ours.
@@ -146,10 +190,10 @@ fn heap_free(ptr: *mut u8) {
         return;
     };
     heap.by_apu.remove(&block.apu);
-    heap.give_back(block.apu, block.apu + block.layout.size() as u32);
+    heap.give_back(block.apu, block.apu + block.backing.layout.size() as u32);
+    // Outside the lock; the memory goes when the last `HeapSlice` in it does.
     drop(heap);
-    // SAFETY: allocated by `heap_alloc` with this layout.
-    unsafe { std::alloc::dealloc(ptr, block.layout) };
+    drop(block);
 }
 
 /// Sizes the heap once, before anything is allocated from it. The console
@@ -202,14 +246,17 @@ fn heap_range_fits(size: usize, offset: usize, len: usize) -> bool {
 
 /// `len` bytes of title memory at a device address, if one heap block holds
 /// them all.
-fn heap_bytes<'a>(apu: u32, len: usize) -> Option<&'a mut [u8]> {
+fn heap_bytes(apu: u32, len: usize) -> Option<HeapSlice> {
     let heap = lock(&HEAP);
     let (&start, &host) = heap.by_apu.range(..=apu).next_back()?;
     let offset = (apu - start) as usize;
-    heap_range_fits(heap.blocks[&host].size, offset, len)
-        // SAFETY: inside a live heap block, which the title and the audio
-        // hardware share like on the console.
-        .then(|| unsafe { std::slice::from_raw_parts_mut((host + offset) as *mut u8, len) })
+    let block = &heap.blocks[&host];
+    heap_range_fits(block.size, offset, len).then(|| HeapSlice {
+        _backing: block.backing.clone(),
+        // SAFETY: in the block, as just checked.
+        at: unsafe { block.backing.ptr.add(offset) },
+        len,
+    })
 }
 
 pub extern "system" fn ApuAlloc(
@@ -885,7 +932,7 @@ fn fill_block(context: Context, voice: &mut Voice) -> Option<u32> {
     }
     let write = context.field(0, 27, 5) % size;
     let address = context.get(7).checked_add(write * BLOCK_BYTES as u32)?;
-    let out = heap_bytes(address, BLOCK_BYTES)?;
+    let mut out = heap_bytes(address, BLOCK_BYTES)?;
     for pair in out.as_chunks_mut::<2>().0 {
         let sample = voice.pcm.pop_front().unwrap_or(0);
         voice.trace.peak = voice.trace.peak.max(sample.saturating_abs());
@@ -967,12 +1014,13 @@ fn decode(context: Context, voice: &mut Voice, tuning: &Tuning) -> bool {
         0 => (context.get(5), context.field(0, 0, 12)),
         _ => (context.get(6), context.field(1, 0, 12)),
     };
-    let Some(data) = heap_bytes(address & !0x7ff, packets as usize * xma::PACKET_BYTES) else {
+    let Some(input) = heap_bytes(address & !0x7ff, packets as usize * xma::PACKET_BYTES) else {
         voice.frame_cursor = xma::PacketCursor::default();
         context.set_field(0, 20 + current, 1, 0);
         context.set_field(2, 0, 26, 0);
         return true;
     };
+    let data: &[u8] = &input;
     let mut at = context.field(2, 0, 26) as usize;
     if at < 32 {
         at = 32 + xma::packet(data, 0).map_or(0, |p| p.first_frame_bit as usize);
@@ -1409,6 +1457,19 @@ mod tests {
         assert!(input_ready(context, &mut voice, &tuning, 2));
         assert!(!voice.ended);
         assert_eq!(context.field(2, 26, 6), 0);
+    }
+
+    #[test]
+    fn a_block_freed_while_a_decoder_is_in_it_stays_until_it_is_done() {
+        let (ptr, apu) = heap_alloc(64, 16).unwrap();
+        let mut slice = heap_bytes(apu + 16, 48).unwrap();
+        let backing = Arc::downgrade(&slice._backing);
+        heap_free(ptr);
+        assert!(heap_bytes(apu + 16, 48).is_none(), "the title cannot reach it any more");
+        slice.fill(7);
+        assert_eq!(slice[..], [7; 48]);
+        drop(slice);
+        assert!(backing.upgrade().is_none());
     }
 
     #[test]
