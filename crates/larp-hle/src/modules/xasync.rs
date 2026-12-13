@@ -1291,14 +1291,22 @@ pub fn pending_with(
         // SAFETY: the runtime passes valid provider data; the context is the
         // boxed state until cleanup frees it.
         let data = unsafe { &*data };
-        let state = data.context.cast::<Data>();
+        let state = data.context.cast::<Data>().cast_const();
         match op {
-            // SAFETY: boxed in `pending_with`; nothing runs after cleanup.
-            OP_CLEANUP => drop(unsafe { Box::from_raw(state) }),
+            // SAFETY: the provider's reference, from `Arc::into_raw` in `pending_with`, given back once.
+            OP_CLEANUP => drop(unsafe { Arc::from_raw(state) }),
             OP_BEGIN => {
-                // SAFETY: as above; cleanup waits for completion.
-                let work = unsafe { &*state }.lock().unwrap_or_else(|e| e.into_inner()).0.take();
-                let (block, state) = (data.block as usize, state as usize);
+                // The worker keeps a reference of its own and the call it works for: a cancel cleans
+                // the call up while the work runs, and the title may begin another call on the block
+                // (LarpCity #1742). The work then neither writes freed state nor completes the new call.
+                // SAFETY: the provider's reference lives until cleanup, which comes after begin.
+                let shared = unsafe {
+                    Arc::increment_strong_count(state);
+                    Arc::from_raw(state)
+                };
+                let work = shared.lock().unwrap_or_else(|e| e.into_inner()).0.take();
+                let Some(this_call) = call(data.block) else { return E_ABORT };
+                let block = data.block as usize;
                 std::thread::spawn(move || {
                     larp_tracy::thread_name("xasync: asynchronous work");
                     // (Its completion can run the title's callback on this thread.)
@@ -1309,11 +1317,11 @@ pub fn pending_with(
                         Err(hr) => (*hr, 0),
                     };
                     if let Ok(bytes) = result {
-                        // SAFETY: the call is pending, so its state lives.
-                        let state = unsafe { &*(state as *const Data) };
-                        state.lock().unwrap_or_else(|e| e.into_inner()).1 = bytes;
+                        shared.lock().unwrap_or_else(|e| e.into_inner()).1 = bytes;
                     }
-                    XAsyncComplete(block as *mut AsyncBlock, hr, len);
+                    // A call already completed (canceled) takes no second completion.
+                    complete_call(this_call, block as *mut AsyncBlock, hr, len);
+                    drop(shared);
                 });
             }
             // SAFETY: as above; the runtime checked the buffer's size.
@@ -1327,12 +1335,12 @@ pub fn pending_with(
         }
         S_OK
     }
-    let state: Box<Data> = Box::new(Mutex::new((Some(Box::new(work)), Vec::new())));
-    let context = Box::into_raw(state);
-    let hr = XAsyncBegin(block, context.cast(), identity, std::ptr::null(), Some(provider));
+    let state: Arc<Data> = Arc::new(Mutex::new((Some(Box::new(work)), Vec::new())));
+    let context = Arc::into_raw(state);
+    let hr = XAsyncBegin(block, context.cast_mut().cast(), identity, std::ptr::null(), Some(provider));
     if hr < 0 {
         // SAFETY: refused before the call existed; still ours.
-        drop(unsafe { Box::from_raw(context) });
+        drop(unsafe { Arc::from_raw(context) });
     }
     hr
 }
@@ -1349,9 +1357,32 @@ pub fn result<T>(block: *mut AsyncBlock, identity: *const c_void, out: *mut T) -
     )
 }
 
+/// Plain data with no uninitialized padding bytes, safe to view as `&[u8]`
+/// for [`bytes`].
+///
+/// # Safety
+/// Every byte within `size_of::<Self>()` must always be initialized for every
+/// valid value of `Self` (no implicit struct/enum padding).
+pub unsafe trait FlatBytes: Copy {}
+
+macro_rules! impl_flat_bytes {
+    ($($t:ty),+ $(,)?) => {
+        $(
+            // SAFETY: primitive integer types have no padding bytes.
+            unsafe impl FlatBytes for $t {}
+        )+
+    };
+}
+impl_flat_bytes!(u8, i8, u16, i16, u32, i32, u64, i64, usize, isize);
+
+// SAFETY: thin raw pointers have no padding bytes.
+unsafe impl<T> FlatBytes for *const T {}
+// SAFETY: thin raw pointers have no padding bytes.
+unsafe impl<T> FlatBytes for *mut T {}
+
 /// The bytes of a value, for [`finished_with`].
-pub fn bytes<T: Copy>(value: T) -> Vec<u8> {
-    // SAFETY: a `Copy` value is plain data; padding bytes are never read.
+pub fn bytes<T: FlatBytes>(value: T) -> Vec<u8> {
+    // SAFETY: `FlatBytes` guarantees every byte in `0..size_of::<T>()` is initialized.
     unsafe { std::slice::from_raw_parts((&raw const value).cast::<u8>(), size_of::<T>()) }.to_vec()
 }
 
@@ -2061,6 +2092,45 @@ mod tests {
             assert_eq!(hr, terminal, "round {round}: wait=true must never return E_PENDING");
         }
         XTaskQueueCloseHandle(q);
+    }
+
+    /// LarpCity #1742: a cancel cleans a [`pending_with`] call up while its work still runs. The work
+    /// then writes only into state it holds itself, and does not complete the call the title begins
+    /// next on the same block.
+    #[test]
+    fn a_canceled_pending_call_does_not_complete_the_next_call_on_its_block() {
+        extern "system" fn idle(_: u32, _: *const ProviderData) -> HRESULT {
+            S_OK
+        }
+        let q = manual_queue();
+        let block = Box::into_raw(Box::new(AsyncBlock {
+            queue: q,
+            context: std::ptr::null_mut(),
+            callback: None,
+            internal: [0; 4],
+        }));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (finishing, finished) = std::sync::mpsc::channel::<()>();
+        let identity = 0x5eed as *const c_void;
+        let work = move || {
+            let _ = wait.recv();
+            let _ = finishing.send(());
+            Ok(vec![7u8; 64])
+        };
+        assert_eq!(pending_with(block, identity, work), S_OK);
+        XAsyncCancel(block);
+        assert_eq!(XAsyncGetStatus(block, false), E_ABORT);
+        // The block is begun again while the canceled call's work runs.
+        assert_eq!(XAsyncBegin(block, std::ptr::null_mut(), std::ptr::null(), std::ptr::null(), Some(idle)), S_OK);
+        go.send(()).unwrap();
+        finished.recv().unwrap();
+        // Time for the worker to try its completion.
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        assert_eq!(XAsyncGetStatus(block, false), E_PENDING, "the new call is still running");
+        XAsyncCancel(block);
+        assert_eq!(XAsyncGetStatus(block, false), E_ABORT);
+        // SAFETY: from `Box::into_raw` above; no call is on it now.
+        drop(unsafe { Box::from_raw(block) });
     }
 
     /// Shake's check of larp #4913 (as ported before VODKA 0.7.0 did): a canceled call's queued work

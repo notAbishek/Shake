@@ -224,6 +224,12 @@ export const launchFields: LaunchFieldMeta[] = [
     control: 'toggle',
   },
   {
+    key: 'directUploads',
+    label: 'Direct Uploads (Experimental)',
+    description: 'Writes game data straight into graphics memory instead of copying it first. Can raise FPS slightly; turn off if anything flickers.',
+    control: 'toggle',
+  },
+  {
     key: 'prepareMode',
     label: 'Shader preparation',
     description: 'Full prepares the most before play. Balanced uses your play history. Fast saves time but may cause more stutter in new areas.',
@@ -506,6 +512,7 @@ export const advancedEngineFields: string[] = [
   'dlssInt8',
   'upscaler_sharpener',
   'asyncCompute',
+  'directUploads',
   'prepareMode',
   'lazyPipelines',
   'gpuCrashDiagnostics',

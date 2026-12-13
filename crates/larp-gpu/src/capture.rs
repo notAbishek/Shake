@@ -42,10 +42,35 @@ static NOW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(u64
 fn on_demand(frame: u64) -> bool {
     static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let frames = *FRAMES.get_or_init(|| {
-        std::env::var("LARP_CAPTURE_FRAMES").ok().and_then(|n| n.parse().ok()).filter(|&n| n != 0).unwrap_or(1)
+        parse_capture_frames(std::env::var("LARP_CAPTURE_FRAMES").ok().as_deref())
     });
     let now = NOW.load(std::sync::atomic::Ordering::Relaxed);
     now != u64::MAX && frame >= now && frame - now < frames
+}
+
+/// `LARP_CAPTURE_FRAMES` as the run of frames asked for on demand ([`on_demand`]),
+/// 1 when unset, not a number or 0. Trimmed like the other env numbers:
+/// `set LARP_CAPTURE_FRAMES=8 ` in cmd keeps the space, and a padded number
+/// must still be read.
+fn parse_capture_frames(value: Option<&str>) -> u64 {
+    value.and_then(|v| v.trim().parse::<u64>().ok()).filter(|&n| n != 0).unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_capture_frames;
+
+    #[test]
+    fn parse_capture_frames_reads_a_padded_number_and_defaults_to_1() {
+        assert_eq!(parse_capture_frames(None), 1);
+        assert_eq!(parse_capture_frames(Some("8")), 8);
+        assert_eq!(parse_capture_frames(Some(" 8 ")), 8);
+        assert_eq!(parse_capture_frames(Some("8 ")), 8);
+        assert_eq!(parse_capture_frames(Some("0")), 1);
+        assert_eq!(parse_capture_frames(Some("0 ")), 1);
+        assert_eq!(parse_capture_frames(Some("soon")), 1);
+        assert_eq!(parse_capture_frames(Some("-1")), 1);
+    }
 }
 
 /// The capture key was pressed (`larp_hle`'s input: F7, in builds with
@@ -1521,6 +1546,21 @@ const GRID: u32 = 4;
 const SLOT: u64 = 512;
 
 #[cfg(feature = "diagnostics")]
+/// Whether [`probe`] may copy from a resource: a single-sampled,
+/// non-degenerate TEXTURE2D of one of the 8-bit colour formats the grid's
+/// 256-byte footprints name. The guards [`probe_cells`] applies before it
+/// copies a pixel box: a multisampled, 3D or volume resource, or one under
+/// 64 pixels on a side, is a validation error (device removal on strict
+/// drivers) at `CopyTextureRegion`.
+fn probeable(format: i32, samples: u32, dimension: i32, width: u64, height: u64) -> bool {
+    matches!(format, 27..=29 | 87 | 90 | 91)
+        && samples == 1
+        && dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D.0
+        && width >= 64
+        && height >= 64
+}
+
+#[cfg(feature = "diagnostics")]
 /// Records copies of a grid of pixels of `texture` (8-bit color, in the
 /// copy-source state) into a readback buffer, to tell black frames.
 pub(crate) fn probe(
@@ -1530,7 +1570,7 @@ pub(crate) fn probe(
 ) -> Option<ID3D12Resource> {
     // SAFETY: a live resource.
     let d = unsafe { texture.GetDesc() };
-    if !matches!(d.Format.0, 27..=29 | 87 | 90 | 91) {
+    if !probeable(d.Format.0, d.SampleDesc.Count, d.Dimension.0, d.Width, d.Height as u64) {
         return None;
     }
     let desc = D3D12_RESOURCE_DESC {
@@ -1666,6 +1706,42 @@ mod packed_bgr_tests {
                 Some(expected),
                 "format {format}"
             );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "diagnostics"))]
+mod probe_shape_tests {
+    use super::probeable;
+
+    const TEXTURE2D: i32 = 3;
+    const TEXTURE1D: i32 = 2;
+    const TEXTURE3D: i32 = 4;
+
+    #[test]
+    fn probe_rejects_shapes_copy_texture_region_cannot_read() {
+        // Multisampled (SampleDesc.Count > 1).
+        assert!(!probeable(27, 2, TEXTURE2D, 1920, 1080), "2x MSAA target");
+        assert!(!probeable(27, 4, TEXTURE2D, 1920, 1080), "4x MSAA target");
+        // Non-TEXTURE2D.
+        assert!(!probeable(27, 1, TEXTURE1D, 1920, 1080), "1D texture");
+        assert!(!probeable(27, 1, TEXTURE3D, 1920, 1080), "3D texture");
+        assert!(!probeable(27, 1, 0, 1920, 1080), "buffer");
+        // Degenerate extents (the pixel box would fall outside).
+        assert!(!probeable(27, 1, TEXTURE2D, 63, 1080), "width 63");
+        assert!(!probeable(27, 1, TEXTURE2D, 1920, 0), "height 0");
+        assert!(!probeable(27, 1, TEXTURE2D, 0, 0), "zero-sized");
+        // Formats outside the 8-bit colour set the footprints name.
+        assert!(!probeable(0, 1, TEXTURE2D, 1920, 1080), "R32G32B32A32_FLOAT");
+    }
+
+    #[test]
+    fn probe_still_accepts_single_sampled_texture2d_targets() {
+        // The formats the pre-fix check accepted, single-sampled and at
+        // least 64 on a side: still probed.
+        for format in [27i32, 28, 29, 87, 90, 91] {
+            assert!(probeable(format, 1, TEXTURE2D, 1920, 1080), "format {format}");
+            assert!(probeable(format, 1, TEXTURE2D, 64, 64), "format {format} at 64x64");
         }
     }
 }

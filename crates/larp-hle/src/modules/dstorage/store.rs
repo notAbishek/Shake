@@ -158,7 +158,9 @@ struct Loc {
 
 impl Loc {
     fn record_len(&self) -> u64 {
-        (RECORD_HEAD + self.path_len as usize + self.len as usize) as u64
+        // In u64, not usize: a corrupt index record's `path_len` and `len`
+        // must not wrap the sum (and thus the bounds check) on 32-bit.
+        RECORD_HEAD as u64 + u64::from(self.path_len) + u64::from(self.len)
     }
 }
 
@@ -174,6 +176,36 @@ fn parse_cap_bytes(raw: Option<&str>) -> u64 {
     raw.and_then(|v| v.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_CAP_GB)
         .saturating_mul(1 << 30)
+}
+
+/// Disables further writes and drops any queued entries under `store.queue`'s
+/// lock so no racing producer can push an entry after the queue is cleared.
+fn stop_writing_with(store: &Store, writing: &AtomicBool) {
+    let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+    writing.store(false, Release);
+    queue.clear();
+}
+
+/// Marks store startup as failed, disables writes, and drains any entries
+/// queued while `STATE == LOADING` so their decoded buffers are not leaked
+/// for the rest of the process lifetime.
+fn fail_open_with(store: &Store, state: &AtomicU8, writing: &AtomicBool) {
+    state.store(FAILED, Release);
+    stop_writing_with(store, writing);
+}
+
+/// Enqueues `entry` if writing is still enabled under `store.queue`'s lock.
+/// Returns `false` (dropping `entry` immediately) once `stop_writing_with`
+/// has disabled writes.
+fn enqueue_entry(store: &Store, writing: &AtomicBool, entry: Entry) -> bool {
+    let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
+    if !writing.load(Acquire) {
+        return false;
+    }
+    queue.push_back(entry);
+    drop(queue);
+    store.wake.notify_one();
+    true
 }
 
 /// Keeps decoded results in `dir` (a folder of the cache) across runs. The
@@ -195,13 +227,18 @@ pub(crate) fn open(dir: PathBuf) {
                     write(store, files);
                 }
                 Err(error) => {
-                    STATE.store(FAILED, Release);
+                    fail_open_with(store, &STATE, &WRITING);
                     tracing::warn!(dir = %dir.display(), %error, "dstorage store: cannot be opened; nothing is stored or served");
                 }
             }
         });
     if started.is_err() {
-        STATE.store(FAILED, Release);
+        if let Some(store) = STORE.get() {
+            fail_open_with(store, &STATE, &WRITING);
+        } else {
+            STATE.store(FAILED, Release);
+            WRITING.store(false, Release);
+        }
     }
 }
 
@@ -472,9 +509,7 @@ fn write(store: &Store, mut files: Files) {
             }
             Err(error) => {
                 tracing::warn!(%error, "dstorage store: a write failed; nothing more is stored in this run");
-                let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
-                WRITING.store(false, Release);
-                queue.clear();
+                stop_writing_with(store, &WRITING);
                 return;
             }
         }
@@ -755,13 +790,7 @@ impl Wanted<'_> {
             path: self.file.path.clone(),
             bytes,
         };
-        let mut queue = store.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if !WRITING.load(Acquire) {
-            return;
-        }
-        queue.push_back(entry);
-        drop(queue);
-        store.wake.notify_one();
+        let _ = enqueue_entry(store, &WRITING, entry);
     }
 
     /// The check's result: the stored bytes against a decode of the same
@@ -788,6 +817,7 @@ impl Wanted<'_> {
             );
         }
     }
+
 }
 
 /// The store's line of the diagnostics report.
@@ -1052,6 +1082,52 @@ mod tests {
         assert!(w_a.get_from(&store).is_none());
         assert!(!store.index.read().unwrap().contains_key(&e_a.key));
         assert_eq!(w_b.get_from(&store).expect("b intact").bytes(), b.as_slice());
+    }
+
+    #[test]
+    fn record_len_sums_in_u64_so_corrupt_lengths_cannot_wrap_the_bounds_check() {
+        // A corrupt index record with valid own-CRC but u32::MAX lengths.
+        let loc = Loc {
+            offset: HEADER,
+            path_len: u32::MAX,
+            len: u32::MAX,
+            crc: 0,
+        };
+        // The pre-fix sum in usize wrapped on 32-bit (56 + u32::MAX + u32::MAX
+        // is 54 mod 2^32), making `offset + record_len()` fit inside a small
+        // data file.
+        assert_eq!(loc.record_len(), RECORD_HEAD as u64 + 2 * u64::from(u32::MAX));
+        assert!(loc.offset.saturating_add(loc.record_len()) > 1024);
+
+        // End to end: load() must reject the record regardless of pointer width.
+        let dir = TempDir::new("record-len-u64");
+        let store = Store::new(&dir.0, 16 << 20);
+        let mut files = load(&store, &dir.0).expect("load store");
+        let file = fake_file("G:\\data\\wrap.rpf");
+        let payload = vec![0x7Eu8; 256];
+        let entry = make_entry(&file, 0x100, payload.clone());
+        let mut write_buf = Vec::new();
+        append_entry(&store, &mut files, &entry, &mut write_buf).expect("write entry");
+        drop(files);
+        READER.with(|c| c.borrow_mut().open = None);
+
+        // Rewrite the single index record with the corrupt lengths, keeping a
+        // valid own-CRC over record[..INDEX_RECORD - 4].
+        let mut record = vec![0u8; INDEX_RECORD];
+        read_all_at(&OpenOptions::new().read(true).open(dir.0.join("index.bin")).expect("open index"), &mut record, HEADER).expect("read record");
+        record[KEY + 8..KEY + 12].copy_from_slice(&u32::MAX.to_le_bytes());
+        record[KEY + 12..KEY + 16].copy_from_slice(&u32::MAX.to_le_bytes());
+        let own = zlib_rs::crc32::crc32(0, &record[..INDEX_RECORD - 4]);
+        record[INDEX_RECORD - 4..].copy_from_slice(&own.to_le_bytes());
+        write_all_at(&OpenOptions::new().write(true).open(dir.0.join("index.bin")).expect("open index"), &record, HEADER).expect("write record");
+
+        let reloaded = Store::new(&dir.0, 16 << 20);
+        let files = load(&reloaded, &dir.0).expect("reload store");
+        // The corrupt record is rejected: the index holds no entry at all.
+        assert!(reloaded.index.read().unwrap().is_empty());
+        // The only record was rejected, so the data was cut back to the
+        // header: a wrapped `data_end` would have left bytes past it.
+        assert_eq!(files.data_end, HEADER);
     }
 
     #[test]

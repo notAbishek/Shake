@@ -103,6 +103,9 @@ pub struct LaunchOptions {
     pub vsync: bool,
     pub async_compute: bool,
     pub weather_fix: bool,
+    /// Writes into CPU-mapped card memory in place of copy-queue uploads
+    /// (`LARP_HEAP_DIRECT` and `LARP_OBJECT_DIRECT`), off by default.
+    pub direct_uploads: bool,
     pub gpu_crash_diagnostics: bool,
     #[serde(flatten, with = "ds_input")]
     pub ds_input: PlayStationInput,
@@ -143,6 +146,7 @@ impl Default for LaunchOptions {
             vsync: false,
             async_compute: true,
             weather_fix: false,
+            direct_uploads: false,
             gpu_crash_diagnostics: false,
             ds_input: PlayStationInput::Auto,
             ds_triggers: true,

@@ -365,6 +365,8 @@ export default {
   "DualSense Haptics (USB)": "Retour haptique DualSense (USB)",
   "Dynamic (game)": "Dynamique (jeu)",
   "Dynamic Weather Fix (Experimental)": "Correctif météo dynamique (Expérimental)",
+  "Direct Uploads (Experimental)": "Transferts directs (Expérimental)",
+  "Writes game data straight into graphics memory instead of copying it first. Can raise FPS slightly; turn off if anything flickers.": "Écrit les données du jeu directement dans la mémoire graphique au lieu de les copier d’abord. Peut augmenter légèrement les FPS ; désactivez-le si quelque chose scintille.",
   "Dynamic changes color with the game.": "En mode « Dynamique », la couleur change au fil du jeu.",
   "Dynamic follows the game (police lights flash red and blue, as on PS5).": "Dynamique suit le jeu (les gyrophares de police clignotent en rouge et bleu, comme sur PS5).",
   "Elapsed": "Écoulé",

@@ -345,6 +345,8 @@ export default {
   "Duplicate name": "Повтор имени файла",
   "Dynamic (game)": "По игре",
   "Dynamic Weather Fix (Experimental)": "Исправление динамической погоды (экспериментально)",
+  "Direct Uploads (Experimental)": "Прямая загрузка данных (экспериментально)",
+  "Writes game data straight into graphics memory instead of copying it first. Can raise FPS slightly; turn off if anything flickers.": "Записывает данные игры прямо в видеопамять, не копируя их сначала. Может немного поднять FPS; выключите, если что-то мерцает.",
   "Dynamic changes color with the game.": "В режиме «По игре» цвет меняется в зависимости от событий в игре.",
   "Dynamic follows the game (police lights flash red and blue, as on PS5).": "Динамическая подсветка повторяет эффекты игры. Например, мигает красным и синим при погоне, как на PS5.",
   "Elapsed": "Прошло",

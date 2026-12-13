@@ -320,6 +320,8 @@ export default {
   "DualSense Haptics (USB)": "DualSense-Haptik (USB)",
   "Dynamic (game)": "Dynamisch (Spiel)",
   "Dynamic Weather Fix (Experimental)": "Korrektur für dynamisches Wetter (experimentell)",
+  "Direct Uploads (Experimental)": "Direkte Uploads (experimentell)",
+  "Writes game data straight into graphics memory instead of copying it first. Can raise FPS slightly; turn off if anything flickers.": "Schreibt Spieldaten direkt in den Grafikspeicher, statt sie zuerst zu kopieren. Kann die FPS leicht erhöhen; schalte es aus, wenn etwas flackert.",
   "Dynamic changes color with the game.": "„Dynamisch“ passt die Farbe dem Spiel an.",
   "Elapsed": "Laufzeit",
   "Ember": "Glut",

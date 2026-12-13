@@ -910,6 +910,120 @@ impl View {
     }
 }
 
+/// The camera Streamline is given for frame generation when the title gives none it can use: at the
+/// origin, a projection of the dispatch's planes, field of view and render aspect, and no motion of its
+/// own, the camera's motion left to the motion vectors (LarpCity #554 by lingbz112, #590 by BrandonCasa).
+/// With the title's camera DLSS-G still reprojects depth with its transforms; with these identities a
+/// driven car flickers (LarpCity #3838), so the title's camera is given whenever there is one, as
+/// LarpCity's main does, and this one instead of pausing generation. `LARP_SL_CAMERA=0` gives this one
+/// always: fewer trails along object edges against the flicker of what moves with the camera.
+struct StreamlineProjection {
+    to_clip: [[f32; 4]; 4],
+    from_clip: [[f32; 4]; 4],
+    near: f32,
+    far: f32,
+    fov: f32,
+    aspect: f32,
+}
+
+impl StreamlineProjection {
+    fn new(planes: [f32; 2], fov: f32, render: [u32; 2], depth_inverted: bool) -> Option<Self> {
+        const FAR_LIMIT: f32 = 1e30;
+        // The title can list the two planes in reverse order. Keep the
+        // far-plane constant finite when the projection extends to infinity.
+        let near = planes[0].min(planes[1]);
+        let far = planes[0].max(planes[1]);
+        if planes.iter().any(|plane| plane.is_nan())
+            || !(0.0 < near && near < far.min(FAR_LIMIT) && 0.01 < fov && fov < 3.1)
+            || render.contains(&0)
+        {
+            return None;
+        }
+        // Left-handed perspective in Streamline's row-vector layout, in f64 for close or large planes.
+        let aspect = f64::from(render[0]) / f64::from(render[1]);
+        let y = 1.0 / (f64::from(fov) * 0.5).tan();
+        let x = y / aspect;
+        let (n, f) = (f64::from(near), f64::from(far));
+        let (a, b) = match (far >= FAR_LIMIT, depth_inverted) {
+            (false, false) => (f / (f - n), -n * f / (f - n)),
+            (false, true) => (-n / (f - n), n * f / (f - n)),
+            (true, false) => (1.0, -n),
+            (true, true) => (0.0, n),
+        };
+        let to_clip = single(&[[x, 0.0, 0.0, 0.0], [0.0, y, 0.0, 0.0], [0.0, 0.0, a, 1.0], [0.0, 0.0, b, 0.0]]);
+        let from_clip = single(&[[1.0 / x, 0.0, 0.0, 0.0], [0.0, 1.0 / y, 0.0, 0.0], [0.0, 0.0, 0.0, 1.0 / b], [0.0, 0.0, 1.0, -a / b]]);
+        if !to_clip.iter().chain(&from_clip).flatten().all(|v| v.is_finite()) {
+            return None;
+        }
+        Some(Self { to_clip, from_clip, near, far: far.min(FAR_LIMIT), fov, aspect: aspect as f32 })
+    }
+
+    /// The same camera as a [`View`], for the frame history and the frame warp.
+    fn view(&self) -> View {
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        let wide = |m: &[[f32; 4]; 4]| m.map(|row| row.map(f64::from));
+        View {
+            to_world: identity,
+            from_world: identity,
+            to_clip: wide(&self.to_clip),
+            from_clip: wide(&self.from_clip),
+            near: self.near,
+            far: self.far,
+            fov: self.fov,
+            aspect: self.aspect,
+        }
+    }
+}
+
+/// Whether Streamline is given the title's camera where there is one (the default), or always the
+/// neutral one ([`StreamlineProjection`], `LARP_SL_CAMERA=0`).
+fn sl_title_camera() -> bool {
+    static KEPT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KEPT.get_or_init(|| {
+        let neutral = std::env::var("LARP_SL_CAMERA").is_ok_and(|v| matches!(v.trim(), "0" | "off" | "false"));
+        if neutral {
+            tracing::info!("DLSS frame generation (Streamline): the neutral camera always (LARP_SL_CAMERA=0)");
+        }
+        !neutral
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn streamline_projection_maps_depth_and_inverts_clip_space() {
+    let near = 0.2;
+    for far in [900.0, f32::INFINITY, f32::MAX] {
+        for inverted in [false, true] {
+            let planes = if inverted { [far, near] } else { [near, far] };
+            let projection = StreamlineProjection::new(planes, 1.0, [2560, 1080], inverted).unwrap();
+            let m = projection.to_clip;
+            let depth = |z: f32| m[2][2] + m[3][2] / z;
+            let near_depth = if inverted { 1.0 } else { 0.0 };
+            assert!((depth(near) - near_depth).abs() < 1e-6);
+            assert!((depth(far) - (1.0 - near_depth)).abs() < 1e-6);
+            assert!((m[1][1] / m[0][0] - 2560.0 / 1080.0).abs() < 1e-6);
+            assert!(projection.far.is_finite());
+            let to_double = |m: [[f32; 4]; 4]| m.map(|row| row.map(f64::from));
+            let round_trip = mul(&to_double(m), &to_double(projection.from_clip));
+            for (i, row) in round_trip.iter().enumerate() {
+                for (j, value) in row.iter().enumerate() {
+                    assert!((value - f64::from(i == j)).abs() < 1e-6);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn streamline_projection_rejects_invalid_inputs() {
+    for planes in [[f32::NAN, 20.0], [1.0, f32::NAN], [1.0, 1.0], [0.0, 20.0], [f32::INFINITY; 2]] {
+        assert!(StreamlineProjection::new(planes, 1.0, [1280, 720], true).is_none());
+    }
+    assert!(StreamlineProjection::new([1.0, 20.0], f32::INFINITY, [1280, 720], true).is_none());
+    assert!(StreamlineProjection::new([1.0, 20.0], 1.0, [0, 720], true).is_none());
+}
+
 /// A list of ours and its allocator, and our fence's value behind its
 /// last run.
 struct OwnList {
@@ -1766,9 +1880,30 @@ fn streamline_frame(
         return off(&mut earlier, &STEPPED_ASIDE, "plain");
     }
     let Some(inputs) = inputs else { return off(&mut earlier, &NO_INPUTS, "no_inputs") };
-    let Some(view) = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)) else {
+    // Inputs a generator cannot use (LarpCity #590): a value that is not a number, an empty extent.
+    if !inputs.jitter.iter().chain(&inputs.vectors_scale).all(|v| v.is_finite())
+        || inputs.render.contains(&0)
+        || inputs.vectors_size.contains(&0)
+    {
+        return off(&mut earlier, &NO_INPUTS, "unusable_inputs");
+    }
+    let title_camera = inputs.camera.as_ref().and_then(|camera| View::of(camera, &inputs)).filter(|_| sl_title_camera());
+    // Without the title's camera, the neutral one (LarpCity's main) rather than a pause.
+    let neutral = match title_camera {
+        Some(_) => None,
+        None => match StreamlineProjection::new(inputs.planes, inputs.fov, inputs.render, inputs.depth_inverted) {
+            Some(projection) => Some(projection),
+            None => return off(&mut earlier, &NO_CAMERA, "no_camera"),
+        },
+    };
+    let Some(view) = title_camera.or_else(|| neutral.as_ref().map(StreamlineProjection::view)) else {
         return off(&mut earlier, &NO_CAMERA, "no_camera");
     };
+    // A new render or vector size, or a change between the title's camera and none, starts the history
+    // anew (LarpCity #590).
+    static SL_SHAPE: Mutex<Option<([u32; 2], [u32; 2], bool)>> = Mutex::new(None);
+    let shape = (inputs.render, inputs.vectors_size, title_camera.is_some());
+    let resized = held(&SL_SHAPE).replace(shape) != Some(shape);
     if frame == 0 {
         // No Reflex marker carries this present: its constants would
         // match none.
@@ -1794,7 +1929,7 @@ fn streamline_frame(
     if focus_regained {
         *earlier = None;
     }
-    let reset = inputs.reset || earlier.is_none();
+    let reset = inputs.reset || earlier.is_none() || resized;
     let before = earlier.unwrap_or(view);
     let [right, up, forward, position] = view.axes();
     let scale = |v: f32| if v == 0.0 { 1.0 } else { v };
@@ -1819,6 +1954,21 @@ fn streamline_frame(
     constants.far = view.far;
     constants.fov = view.fov;
     constants.aspect = view.aspect;
+    if let Some(p) = &neutral {
+        let identity = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0], [0.0, 0.0, 0.0, 1.0]];
+        constants.view_to_clip = p.to_clip;
+        constants.clip_to_view = p.from_clip;
+        constants.clip_to_prev_clip = identity;
+        constants.prev_clip_to_clip = identity;
+        constants.position = [0.0, 0.0, 0.0];
+        constants.up = [0.0, 1.0, 0.0];
+        constants.right = [1.0, 0.0, 0.0];
+        constants.forward = [0.0, 0.0, 1.0];
+        constants.near = p.near;
+        constants.far = p.far;
+        constants.fov = p.fov;
+        constants.aspect = p.aspect;
+    }
     constants.depth_inverted = u8::from(inputs.depth_inverted);
     constants.camera_motion_included = 1;
     constants.motion_vectors_3d = 0;

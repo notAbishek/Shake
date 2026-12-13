@@ -1,5 +1,39 @@
 # Changelog
 
+## 0.2.1 - Direct uploads switch (test)
+
+- Launcher, Advanced: **Direct Uploads (Experimental)**, off by default. It sets `LARP_HEAP_DIRECT=1` and `LARP_OBJECT_DIRECT=1`: on cards with GPU upload heaps (Resizable BAR), the title's descriptor heap and its CPU-written buffers are written straight into card memory instead of going through the copy queue, so the graphics queue waits less for uploads. Without GPU upload heaps nothing changes. In the last timed session on an RTX 4060 Laptop the graphics queue waited 0.86 ms a frame for the copy queue; the switch can win at most about that. Not yet measured in play.
+- With it, VODKA's pending fix for the direct heap (VODKA PR #1209, not merged there yet): queued and buffered writes mark their stripes before a write in place can take them, coalesced copies no longer bridge over stripes written in place since the last cut, and stripes are 1 KiB instead of 64 KiB. With the switch off the feed behaves as before.
+- No translated program changes: the shader cache stays valid, and the first start of this build only remakes pipelines from their saved blobs (about a minute).
+
+## 0.2.0 - VODKA 0.7.0 and LarpCity's fixes
+
+Based on VODKA 0.7.0, whose own entry is below Shake 0.1.0's. Every change of Shake 0.1.0 stays.
+
+### From VODKA 0.7.0
+- Its stability, picture and control fixes, among them: grainy columns and square blocks in ray-traced shadows on 32-lane GPUs, striped reflections at Ultra global illumination (LarpCity #5225), ray start distances (#893), a stack overflow during shader translation and play (#905), saves written on a worker so rendering goes on during disk writes, a shutdown when the game's window closes, safer archive reads (#827), crash reports that keep their details (#894), and the audio mixer lock (#930, LarpCity #211).
+- Its features: first-person FOV (supported 1.0.2.1 executable), F9 panel size, aircraft controls, PlayStation input choice, the Mods page, shader preparation modes, experimental Radeon and Linux support. None of the Radeon or Linux parts has been tried with Shake.
+- Where Shake differs from VODKA 0.7.0:
+  - Cards with less than 10 GB keep VODKA 0.6.3's texture memory blocks (128 MiB on an 8 GB laptop card where 0.7.0 takes 32). Hitch reports on NVIDIA laptops name 0.7.0's smaller blocks among the suspects (VODKA #1223). `LARP_TEX_BLOCK_MB` picks a size.
+  - The launcher does not offer going back to an older release: Shake has no release site, and an older VODKA must not replace it.
+  - `settings.ini` saved as UTF-16 is still read; as in VODKA, the F10 menu does not rewrite a file it could not read back byte for byte.
+  - The RAM floor for extra card copies is VODKA's: off unless `LARP_HOST_RAM_FLOOR_MB` names one (Shake 0.1.0 had it at 768 MB).
+  - Its Linux scripts and issue checks use Shake's names.
+
+### Fixes from LarpCity
+- 58 merged fixes whose code applies to Shake as it stands. GPU layer: #1199, #1271, #1274, #1765, #1944, #2154, #2197, #2251, #2537 (a big block's entry freed before its reallocation), #4133, #5323, #5538 (torn streaming windows), #5576 (a depth twin copy past its texture), #5591 (write locks left open), #5681, #6107. Console runtime: #991, #2310, #3292, #3307, #3327, #3517, #3702, #4222, #4945, #4970, #5128, #5355, #5480, #5594, #5632, #5635, #5648, #5712, #5855. Loader: #2265, #2274, #2302, #2476, #3250, #4359, #5543 (thread shutdown without heap or loader locks), #5567, #5676. Translator: #2096 and #5604 (lanes on 32-lane NVIDIA), #3641, #4293, #4916, #5329, #5378. Also #965, #1106, #2325, #5260, #5312, #5876 and #6288.
+- A canceled asynchronous request no longer has its worker write freed memory or complete the next request on the same block (LarpCity #1742, rewritten for VODKA's structure).
+- DLSS frame generation through Streamline goes on with a neutral camera when the title gives none, instead of pausing, and starts its history anew when the render size changes (LarpCity's main, #590). With a camera it is given the title's, as before: LarpCity found that the neutral camera makes a driven car flicker (#3838). `LARP_SL_CAMERA=0` gives the neutral camera always, which LarpCity #554 found leaves fewer trails along foliage and car edges.
+
+### Checked
+- All 26,084 programs of the game's shader list translate and pass the validator as in Shake 0.1.0, and the tiled shadow program for see-through casters (`ab5455fc`) now makes its pipeline.
+- Workspace tests pass (1,493 before the last three changes, the changed crates again after them), and so do the launcher's 122 Rust and 52 page tests.
+
+### Left out
+- LarpCity #5414 (memory guard under Wine): it changes code that runs on every frame on Windows too.
+- LarpCity #452: VODKA 0.7.0's -Od copy of the tiled shadow program covers it.
+- MiniXS's merged work comes as release bundles of thousands of lines on another code line. The picture fixes inside them are mostly LarpCity's, which Shake already has or takes from LarpCity directly (#2811, #1858, #3431).
+
 ## 0.1.0 - First Shake build
 
 Based on VODKA 0.6.3. The entries below this one are VODKA's own.

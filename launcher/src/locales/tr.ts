@@ -295,6 +295,8 @@ export default {
   "Duplicate name": "Aynı dosya adı",
   "Dynamic (game)": "Dinamik (oyun)",
   "Dynamic Weather Fix (Experimental)": "Dinamik hava durumu düzeltmesi (deneysel)",
+  "Direct Uploads (Experimental)": "Doğrudan yükleme (deneysel)",
+  "Writes game data straight into graphics memory instead of copying it first. Can raise FPS slightly; turn off if anything flickers.": "Oyun verilerini önce kopyalamak yerine doğrudan grafik belleğine yazar. FPS’yi biraz artırabilir; bir şey titrerse kapatın.",
   "Dynamic changes color with the game.": "Dinamik modda renk oyuna göre değişir.",
   "Elapsed": "Geçen süre",
   "Ember": "Kor",

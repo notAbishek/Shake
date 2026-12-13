@@ -330,6 +330,8 @@ export default {
   "Duplicate name": "파일 이름 중복",
   "Dynamic (game)": "동적 (게임 연동)",
   "Dynamic Weather Fix (Experimental)": "동적 날씨 수정 (실험적)",
+  "Direct Uploads (Experimental)": "직접 업로드 (실험적)",
+  "Writes game data straight into graphics memory instead of copying it first. Can raise FPS slightly; turn off if anything flickers.": "게임 데이터를 먼저 복사하지 않고 그래픽 메모리에 바로 씁니다. FPS가 조금 오를 수 있으며, 화면이 깜빡이면 끄세요.",
   "Dynamic changes color with the game.": "동적 모드에서는 게임 상황에 따라 색상이 바뀝니다.",
   "Dynamic follows the game (police lights flash red and blue, as on PS5).": "동적 모드는 게임 상황에 연동됩니다 (PS5처럼 경찰 추격 시 빨강/파랑 점멸).",
   "Elapsed": "경과 시간",

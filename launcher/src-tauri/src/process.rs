@@ -322,6 +322,8 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_VSYNC",
     "LARP_ASYNC_COMPUTE",
     "LARP_WEATHER_FIX",
+    "LARP_HEAP_DIRECT",
+    "LARP_OBJECT_DIRECT",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
     "LARP_DS_TRIGGER_STRENGTH",
@@ -568,6 +570,11 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     }
     if launch.weather_fix {
         child.env("LARP_WEATHER_FIX", "1");
+    }
+    // The fed heap and buffer objects written in place in card memory the CPU maps,
+    // where GPU upload heaps exist (else the copy queue, as with the switch off).
+    if launch.direct_uploads {
+        child.env("LARP_HEAP_DIRECT", "1").env("LARP_OBJECT_DIRECT", "1");
     }
     // GPU crash diagnostics: the engine's device-removed data (DRED) switch,
     // set only when on. Not managed: a `LARP_D3D12_DRED` a user set by hand
@@ -2205,6 +2212,7 @@ mod tests {
         launch.kept_mips_mb = Some(1024);
         launch.dstorage_cache_gb = Some(4);
         launch.gpu_crash_diagnostics = true;
+        launch.direct_uploads = true;
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let set: Vec<String> = child
             .get_envs()
@@ -2221,6 +2229,8 @@ mod tests {
             "LARP_D3D12_DRED",
             "LARP_DUALSENSE",
             "LARP_DS_SDL",
+            "LARP_HEAP_DIRECT",
+            "LARP_OBJECT_DIRECT",
         ] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }

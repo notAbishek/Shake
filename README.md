@@ -8,9 +8,11 @@ Shake is a Windows x64 compatibility layer that runs an Xbox Series title from a
 
 **This repository contains no game files, game code, game assets, saves, caches or proprietary SDK binaries.** Supply your own copy of the title. The project is independent of the game's developer and publisher.
 
+What changed in each version is in [CHANGELOG.md](CHANGELOG.md).
+
 ## What Shake changes
 
-Against VODKA 0.6.3, its base:
+Against VODKA 0.7.0, its base (Shake 0.1.0 was built on VODKA 0.6.3):
 
 | Area | Change | Checked how |
 | --- | --- | --- |
@@ -19,7 +21,7 @@ Against VODKA 0.6.3, its base:
 | Water and volumetric fog | One bad pixel no longer spoils its whole tile | As above |
 | Water edges | No more red or bright lines where a wall, a post or a fence stands in front of water (cards with less than 10 GB) | The game's memory reuse rebuilt in a GPU test: 518,400 wrong pixels before, 0 after. Gone in play on an RTX 4060 Laptop (8 GB) |
 | Sun shadows | The three programs that shade sunlight are written anew: 2.6, 3.0 and 5.8 times as fast with the same picture | A test scene at 1080p on an RTX 4060 Laptop: 3.9 to 1.5 ms, 5.7 to 1.9 ms and 8.0 to 1.4 ms. In 40 random scenes together 0.002 % of the pixels or fewer differ from the game's own program. In play at native 1080p two of them went from 2.7 to 0.8 ms and 2.0 to 0.6 ms a frame |
-| Far shadows | Far leaves and ground in sunlight are no longer taken for shadow at medium and low shadow quality (the Series S profile uses medium) on NVIDIA cards | The game's program for the coarse shadow levels, run on an RTX 4060 Laptop: 98 % of the texels of level 4 wrong at medium quality, 0 with the new program at all four qualities. Not yet seen in game |
+| Far shadows | Far leaves and ground in sunlight are no longer taken for shadow at medium and low shadow quality (the Series S profile uses medium) on NVIDIA cards | The game's program for the coarse shadow levels, run on an RTX 4060 Laptop: 98 % of the texels of level 4 wrong at medium quality, 0 with the new program at all four qualities. In play on that laptop the dark far leaves are gone; once they came back for a while in daytime |
 | Shader constants | A shader that reads constants at a fixed place in a table gets them as a root view instead of a lookup through lists (LarpCity #3458) | All 25,692 programs of the game's list translate and pass the validator as before. Three heavy programs as the translator makes them (the sun shadow ones, before Shake replaced them) ran 5 to 7 % faster with the same picture on an RTX 4060 Laptop; not yet timed in play. A GPU test checks what the views read |
 | DLSS | Model K for Native, Quality and Balanced, as NVIDIA recommends; M for the Performance modes on RTX 40 and 50 | Unit test; timed on an RTX 4060 Laptop |
 | Textures | BC7 blocks unpack 1.8 times as fast, other formats up to 1.25 times | Measured on an i7-13650HX, same output |
@@ -27,11 +29,14 @@ Against VODKA 0.6.3, its base:
 | Keyboard and mouse | Taps and clicks shorter than a frame always register | Unit tests |
 | Controller | View + Menu (or LB + RB + View) opens F10; a drifting stick can no longer block input after it closes | Unit tests |
 | Settings files | One typo costs that one setting, not the keyboard and mouse. UTF-16 files, comments and quoted values are kept | Unit tests |
-| Crashes and hangs | Fixes for an audio use-after-free, streaming workers lost to an error, oversized file reads, stale async work and a frame generation race in NVIDIA's driver | Unit tests, except the driver race |
-| Laptops with two GPUs | The fast GPU is picked even when `shake.exe` is started directly. With frame generation, frames no longer tear on a screen wired to the other GPU | Tested on a laptop whose Intel GPU is listed first; the tearing change not yet seen in game |
+| Crashes and hangs | Fixes for an audio use-after-free, streaming workers lost to an error, oversized file reads, stale async work and a frame generation race in NVIDIA's driver. From LarpCity 58 more merged fixes (freed memory, races, overflows, thread shutdown) and a canceled request's worker that wrote freed memory | Unit tests, except the driver race |
+| Laptops with two GPUs | With frame generation, frames no longer tear on a screen wired to the other GPU. (VODKA 0.7.0 picks the fast GPU itself now.) | Tested on a laptop whose Intel GPU is listed first; the tearing change not yet seen in game |
+| Frame generation | Through Streamline it goes on with a neutral camera when the title gives none, instead of pausing, and starts anew when the render size changes (LarpCity) | Unit tests; not yet seen in game |
+| Texture memory | Cards with less than 10 GB keep VODKA 0.6.3's texture blocks: 128 MiB on an 8 GB laptop card, where VODKA 0.7.0 takes 32 | Unit tests; the size the last Shake 0.1.0 play session used |
 | Shader cache | Entries are checksummed, and a failed write no longer loses a shader | 19,054 shaders of a real cache: the same output as VODKA |
+| Uploads (0.2.1) | **Direct Uploads (Experimental)**, in the launcher's Advanced settings and off by default, writes the title's descriptor heap and CPU-written buffers straight into card memory instead of waiting for the copy queue, with VODKA's pending fix for it (VODKA #1209) | GPU layer tests; the RTX 4060 Laptop has the GPU upload heaps it needs; not yet timed in play |
 
-Frame rates have **not** been measured against the three projects yet. `exact` costs GPU time in the ray tracing passes; set it to `fast` for VODKA's speed.
+Frame rates have **not** been measured against the three projects yet. On an RTX 4060 Laptop at native 1080p the graphics card sets the frame rate: about 45 to 50 ms of its work a frame, spread over more than 1,600 jobs, against 10 to 14 ms of the processor's. Most of VODKA's measured gains over the CNF build are on the processor's side, so they show little there. `exact` costs GPU time in the ray tracing passes; set it to `fast` for VODKA's speed. Some players report VODKA 0.7.0 as slower than 0.6.3 on NVIDIA laptops (VODKA #1223, #1184), with no confirmed cause yet.
 
 ## Requirements
 
@@ -210,6 +215,10 @@ Optional environment variables for troubleshooting are listed below. Restart the
 | `LARP_DLSS_KEEP_SR=0` | Release Super Resolution while Ray Reconstruction is active to conserve VRAM. A transition can take longer. |
 | `LARP_ROOT_VIEWS=0` | Read every table's constants through its list, as VODKA does. Every shader is translated again at the next start. |
 | `LARP_NO_TEARING=0` | Allow tearing with frame generation even when the screen is wired to another GPU than the one drawing. |
+| `LARP_SL_CAMERA=0` | Give Streamline's frame generation the neutral camera always: fewer trails along foliage and car edges, but a driven car can flicker. |
+| `LARP_TEX_BLOCK_MB=32` | Texture memory blocks of this size (8 to 256 MiB) instead of the size Shake picks for the card. |
+| `LARP_HEAP_DIRECT=1`, `LARP_OBJECT_DIRECT=1` | Experimental (the launcher's Advanced switch **Direct Uploads** sets both): write the descriptor heap and CPU-written buffers straight into card memory where the card has GPU upload heaps, instead of waiting for the copy queue. |
+| `LARP_DUALSENSE=0` | Turn PlayStation controller support off, including its scan for controllers every two seconds. |
 | `LARP_ALIAS_WIPE=0` | Do not clear the water's light targets where the game discards them. On cards with less than 10 GB this brings back red lines at water edges. |
 
 Scheduling, pipeline retention and long-frame diagnostics incorporate work from [recompdev/Tequila v0.1.0](https://github.com/recompdev/tequila/tree/b1bafc74a939a183e36f98b175cb277c15a50b1f) under the GNU GPL.
@@ -241,7 +250,7 @@ The script builds `shake.exe` with `-C target-cpu=x86-64-v3` and bundles it with
 
 ## License and credits
 
-Shake is licensed under **GPL-3.0-or-later**, as are the projects it is built from. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6).
+Shake is licensed under **GPL-3.0-or-later**, as are the projects it is built from. Third-party source retains its upstream notices. Publish each binary release alongside equivalent access to the complete corresponding source for that exact build at no additional charge, including its build scripts, shader sources, and launcher sources when applicable. See [LICENSE](LICENSE) and [GPLv3 section 6](https://www.gnu.org/licenses/gpl-3.0.html#section6). Shake comes with no warranty, as the license says. The package's `licenses` folder holds the notices of the third-party code it ships (D3D12 Memory Allocator, VI-Ultrawide); the runtimes the launcher downloads keep their own licenses.
 
 - **[VODKA](https://github.com/skuza-oss/vodka)**, by skuza and contributors, is the base of Shake: this repository carries its history.
 - **[MiniXS](https://github.com/Androtim/MiniXS)**, by Androtim and contributors, provided the exact shader arithmetic, the decal, volumetric and ray guards, and the DLSS defaults.

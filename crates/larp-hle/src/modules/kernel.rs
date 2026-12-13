@@ -8,6 +8,7 @@
 #![allow(clippy::not_unsafe_ptr_arg_deref)]
 
 use std::ffi::{CStr, c_void};
+use windows_sys::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
 
 use crate::modules::files::host;
 use crate::{HleModule, HostPolicy, hle_export, registry, runtime};
@@ -64,10 +65,50 @@ pub extern "system" fn GetModuleFileNameA(module: *mut c_void, out: *mut u8, siz
     let Some(path) = title_path(module) else {
         return host::get_module_file_name_a(module, out, size);
     };
+    let path = wide_to_code_page(&path, CP_ACP);
     // SAFETY: the title passes a buffer of `size` bytes.
-    copy_truncated(path.as_bytes(), unsafe {
+    copy_truncated(&path, unsafe {
         std::slice::from_raw_parts_mut(out, size as usize)
     })
+}
+
+/// Converts a Windows path for an `A` API using its specified code page.
+fn wide_to_code_page(text: &str, code_page: u32) -> Vec<u8> {
+    let wide: Vec<u16> = text.encode_utf16().collect();
+    let Ok(wide_len) = i32::try_from(wide.len()) else {
+        return Vec::new();
+    };
+    // SAFETY: `wide` is valid UTF-16 and the null output requests the required size.
+    let len = unsafe {
+        WideCharToMultiByte(
+            code_page,
+            0,
+            wide.as_ptr(),
+            wide_len,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
+    if len <= 0 {
+        return Vec::new();
+    }
+    let mut bytes = vec![0; len as usize];
+    // SAFETY: `bytes` has the capacity returned by the sizing call above.
+    let written = unsafe {
+        WideCharToMultiByte(
+            code_page,
+            0,
+            wide.as_ptr(),
+            wide_len,
+            bytes.as_mut_ptr(),
+            len,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
+    if written == len { bytes } else { Vec::new() }
 }
 
 fn title_path(module: *mut c_void) -> Option<String> {
@@ -420,28 +461,41 @@ struct TitleArgs {
 
 static TITLE_ARGS: std::sync::OnceLock<TitleArgs> = std::sync::OnceLock::new();
 
+/// Builds the value in `cell` on the first call only: `get_or_init` never
+/// runs a later call's closure, so a repeat [`set_title_args`] allocates
+/// nothing (the title-args test counts builds to pin this).
+fn init_once<T>(cell: &std::sync::OnceLock<T>, build: impl FnOnce() -> T) -> &T {
+    cell.get_or_init(build)
+}
+
 /// The title's executable and the arguments given for it. Set once, before
 /// the title starts; without it the title reads ours from the host's C
 /// runtime, where its first argument is our subcommand (the title compares
 /// `argv[1]` alone with `-skipToIIS`, title+0x2216220).
 pub fn set_title_args(exe: &std::path::Path, args: &[String]) {
-    let strings: Vec<*mut std::ffi::c_char> = std::iter::once(exe.to_string_lossy().into_owned())
-        .chain(args.iter().cloned())
-        .filter_map(|arg| std::ffi::CString::new(arg).ok())
-        .map(std::ffi::CString::into_raw)
-        .collect();
-    let argc = Box::leak(Box::new(strings.len() as i32));
-    // The vector ends with a null pointer, as the C runtime's does.
-    let vector: &'static mut [*mut std::ffi::c_char] = Box::leak(
-        strings
-            .into_iter()
-            .chain(std::iter::once(std::ptr::null_mut()))
-            .collect(),
-    );
-    let argv = Box::leak(Box::new(vector.as_mut_ptr()));
-    let _ = TITLE_ARGS.set(TitleArgs {
-        argc: std::ptr::from_mut(argc) as usize,
-        argv: std::ptr::from_mut(argv) as usize,
+    // Set once: `init_once` runs the building closure exactly once, so
+    // concurrent repeat calls neither race a check-then-set nor allocate
+    // and leak a losing set of strings/vector into the process.
+    init_once(&TITLE_ARGS, || {
+        let strings: Vec<*mut std::ffi::c_char> =
+            std::iter::once(exe.to_string_lossy().into_owned())
+                .chain(args.iter().cloned())
+                .filter_map(|arg| std::ffi::CString::new(arg).ok())
+                .map(std::ffi::CString::into_raw)
+                .collect();
+        let argc = Box::leak(Box::new(strings.len() as i32));
+        // The vector ends with a null pointer, as the C runtime's does.
+        let vector: &'static mut [*mut std::ffi::c_char] = Box::leak(
+            strings
+                .into_iter()
+                .chain(std::iter::once(std::ptr::null_mut()))
+                .collect(),
+        );
+        let argv = Box::leak(Box::new(vector.as_mut_ptr()));
+        TitleArgs {
+            argc: std::ptr::from_mut(argc) as usize,
+            argv: std::ptr::from_mut(argv) as usize,
+        }
     });
 }
 
@@ -722,6 +776,7 @@ mod host {
             .collect();
         names.join(" < ")
     }
+
 }
 
 #[cfg(test)]
@@ -749,5 +804,60 @@ mod tests {
         assert_eq!(buf[5], 0);
         assert_eq!(write_locale_wide("fr-FR", buf.as_mut_ptr(), 5), 0);
         assert_eq!(write_locale_wide("fr-FR", std::ptr::null_mut(), 16), 0);
+    }
+
+    #[test]
+    fn title_args_are_set_once() {
+        super::set_title_args(
+            std::path::Path::new(r"C:\first\game.exe"),
+            &["-skipToIIS".to_owned()],
+        );
+        super::set_title_args(std::path::Path::new(r"C:\second\game.exe"), &[]);
+        let argc = super::__p___argc();
+        assert!(!argc.is_null());
+        assert_eq!(unsafe { *argc }, 2);
+        let argv = super::__p___argv();
+        assert!(!argv.is_null());
+        let first = unsafe { **argv };
+        assert!(!first.is_null());
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(first) }.to_string_lossy(),
+            r"C:\first\game.exe"
+        );
+    }
+
+    /// The losing closure never runs: counting builds proves a repeat
+    /// `set_title_args` allocates nothing, which the first-call-wins
+    /// assertion above cannot (the old allocate-then-set code leaked the
+    /// second build while still keeping the first).
+    #[test]
+    fn repeat_title_args_builds_nothing() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let cell = std::sync::OnceLock::new();
+        let builds = AtomicUsize::new(0);
+        let first = super::init_once(&cell, || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            2
+        });
+        let second = super::init_once(&cell, || {
+            builds.fetch_add(1, Ordering::SeqCst);
+            1
+        });
+        assert_eq!(*first, 2);
+        assert!(std::ptr::eq(first, second));
+        assert_eq!(builds.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod code_page_tests {
+    use super::wide_to_code_page;
+
+    #[test]
+    fn module_filename_a_uses_the_requested_ansi_code_page() {
+        assert_eq!(
+            wide_to_code_page("C:\\Larp\\café.exe", 1252),
+            b"C:\\Larp\\caf\xe9.exe"
+        );
     }
 }

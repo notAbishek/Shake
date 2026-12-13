@@ -295,6 +295,8 @@ export default {
   "Duplicate name": "اسم مكرّر",
   "Dynamic (game)": "ديناميكي (حسب اللعبة)",
   "Dynamic Weather Fix (Experimental)": "إصلاح الطقس الديناميكي (تجريبي)",
+  "Direct Uploads (Experimental)": "رفع البيانات المباشر (تجريبي)",
+  "Writes game data straight into graphics memory instead of copying it first. Can raise FPS slightly; turn off if anything flickers.": "يكتب بيانات اللعبة مباشرةً في ذاكرة الرسومات بدلًا من نسخها أولًا. قد يرفع معدل الإطارات قليلًا؛ أوقفه إذا ظهر أي وميض.",
   "Dynamic changes color with the game.": "يتغيّر اللون مع أحداث اللعبة في الوضع الديناميكي.",
   "Elapsed": "الوقت المنقضي",
   "Ember": "جمر",

@@ -325,6 +325,8 @@ export default {
   "Duplicate name": "文件名重复",
   "Dynamic (game)": "动态（跟随游戏）",
   "Dynamic Weather Fix (Experimental)": "动态天气修复（实验性）",
+  "Direct Uploads (Experimental)": "直接上传（实验性）",
+  "Writes game data straight into graphics memory instead of copying it first. Can raise FPS slightly; turn off if anything flickers.": "将游戏数据直接写入显存，而不是先复制。可能略微提高帧率；如有闪烁请关闭。",
   "Dynamic changes color with the game.": "选择「动态」后，灯条颜色会随游戏变化。",
   "Dynamic follows the game (police lights flash red and blue, as on PS5).": "「动态」会跟随游戏变化，例如像 PS5 版一样以红蓝交替闪烁模拟警灯。",
   "Elapsed": "耗时",

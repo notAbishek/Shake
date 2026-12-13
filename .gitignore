@@ -1,20 +1,21 @@
+# Build output and packages.
 /target/
 /dist/
-/Run-Bench.ps1
 node_modules/
-/apps/launcher/src-tauri/target/
-/apps/launcher/dist/
 /launcher/src-tauri/target/
 /launcher/dist/
-
-*.log
 *.part
 *.zip
+
+# Binaries, logs and crash dumps: none belongs in the source tree.
 *.dll
 *.exe
 *.pdb
+*.log
 *.dmp
 *.mdmp
+
+# Game files: Shake ships none of the title's files.
 *.rpf
 *.xvd
 *.xs
@@ -27,6 +28,7 @@ node_modules/
 /sdl3-license.txt
 /.cache/
 /cache/
+/captures/
 /data/
 /dumps/
 /game/
@@ -34,5 +36,29 @@ node_modules/
 /saves/
 /storage/
 
+# Profiler and GPU captures.
+*.tracy
+*.etl
+*.wpix
+
 # Reference clones of the projects Shake is built from.
 /upstream/
+
+# A local benchmark script.
+/Run-Bench.ps1
+
+# Editors and the operating system.
+.vscode/
+.idea/
+*.swp
+*~
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Local settings and signing keys.
+.env
+.env.*
+*.pfx
+*.p12
+.claude/settings.local.json

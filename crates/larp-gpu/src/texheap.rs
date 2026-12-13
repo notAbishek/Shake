@@ -108,10 +108,19 @@ fn select_block_size(override_mb: Option<&str>, figures: Option<crate::cardmem::
     {
         return mb << 20;
     }
+    // Below a 10 GiB budget, VODKA 0.6.3's choice: VODKA 0.7.0 takes the compact blocks there (32 MiB
+    // where 0.6.3 took 128 on an 8 GB laptop card), and its hitch reports on NVIDIA laptops name the
+    // smaller blocks among the suspects (skuza-oss/vodka #1223). From 10 GiB, 0.7.0's choice, which
+    // answers the freezes of #871 on 12 GB cards. `LARP_TEX_BLOCK_MB` picks another size.
     match figures {
-        Some(f) if f.budget < 10 << 30 || f.target().saturating_sub(f.used) < 4 << 30 => {
-            BLOCK_COMPACT
+        Some(f) if f.budget < 10 << 30 => {
+            if f.budget >= 6 << 30 && f.target().saturating_sub(f.used) >= 4 << 30 {
+                BLOCK_STREAMING
+            } else {
+                BLOCK_COMPACT
+            }
         }
+        Some(f) if f.target().saturating_sub(f.used) < 4 << 30 => BLOCK_COMPACT,
         Some(f) if f.budget > 12 << 30 => BLOCK_STREAMING,
         _ => BLOCK,
     }
@@ -497,8 +506,12 @@ mod tests {
         const GIB: u64 = 1 << 30;
         let card = |budget, used| Some(crate::cardmem::Figures { budget, used, system: 16 * GIB });
         assert_eq!(select_block_size(None, None), BLOCK);
-        assert_eq!(select_block_size(None, card(7 * GIB, GIB)), BLOCK_COMPACT);
-        assert_eq!(select_block_size(None, card(10 * GIB - 1, 0)), BLOCK_COMPACT);
+        // Below 10 GiB, as in VODKA 0.6.3.
+        assert_eq!(select_block_size(None, card(5 * GIB, 0)), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, card(7 * GIB, GIB)), BLOCK_STREAMING);
+        assert_eq!(select_block_size(None, card(7 * GIB, 3 * GIB)), BLOCK_COMPACT);
+        assert_eq!(select_block_size(None, card(6 * GIB, 8 * GIB)), BLOCK_COMPACT);
+        // From 10 GiB, as in VODKA 0.7.0.
         assert_eq!(select_block_size(None, card(10 * GIB, 0)), BLOCK);
         assert_eq!(select_block_size(None, card(12 * GIB, 0)), BLOCK);
         assert_eq!(select_block_size(None, card(12 * GIB + 1, 0)), BLOCK_STREAMING);
@@ -508,6 +521,11 @@ mod tests {
             assert_eq!(select_block_size(None, card(budget, used + 1)), BLOCK_COMPACT);
             assert_eq!(select_block_size(None, card(budget, budget + 1)), BLOCK_COMPACT);
         }
+        let (small, roomy) = (card(5 * GIB, 0), card(7 * GIB, GIB));
+        assert_eq!(select_block_size(Some(" 8 "), roomy), 8 << 20);
+        assert_eq!(select_block_size(Some("256"), small), 256 << 20);
+        assert_eq!(select_block_size(Some("7"), small), BLOCK_COMPACT);
+        assert_eq!(select_block_size(Some("257"), roomy), BLOCK_STREAMING);
     }
 
     #[test]
