@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.2.5 - Hold Shift to sprint
+
+- **Holding Shift sprints.** The game's standard layout jogs while A is held and sprints only while A is tapped; Shift was mapped to A, so holding it jogged. The auto-sprint key now defaults to Shift (`Sprint = Shift`, `SprintMode = tap`): held while moving on foot, it taps A for a full sprint. In vehicles, in menus and standing still Shift stays A, as before (the auto-sprint taps never run there, and a held Shift does not fill the gaps between taps, #874).
+- **Placed Render Targets is gone.** Measured on an RTX 4060 Laptop (8 GB) with the GPU timing log, placed alias heaps took 1,563 MB instead of 612 MB of video memory, made the texture streamer move 3,839 textures and drop detail from 1,030, and made no pass faster. `LARP_ALIAS_TILED=0` is still there for cards with more memory.
+- CPU Texture Unpacking measured no difference either way; it stays as a test switch, off by default.
+
+## 0.2.4 - Test switches for GPU time
+
+A read-only scan of the GPU layer, the translator and the layer's own per-frame work for GPU time the console would not spend. Three switches in the launcher's Advanced settings, all off by default and none of them a reason to rebuild shaders:
+
+- **Placed Render Targets (Test)** (`LARP_ALIAS_TILED=0`): on cards under 10 GB the alias pool's render targets are reserved (tiled) resources in 64 KiB tiles; this puts them in placed heaps, as on larger cards. Tiled targets may lose colour compression or cost page-table misses on NVIDIA; nobody has timed it. About 100 MB more video memory.
+- **CPU Texture Unpacking (Test)** (`LARP_GPU_DETILE=0`): streamed textures are detiled on the CPU rather than by a GPU pass that reads them over PCIe; less GPU work while textures stream in.
+- **GPU Timing Log (Test)** (`LARP_CARD_TIMES=1`): the GPU time of each part of the frame in the launcher log, to compare the switches. Costs about 1 ms a frame while on.
+
+Larger findings, not changed yet: the tiled lighting runs a compute pass and a barrier before each of its indirect draws (about 256 a frame); split console waves pay group barriers for every exchange and LDS write; depth textures the title writes as UAVs round-trip through colour twins.
+
+## 0.2.3 - A new look
+
+- **Lagoon**, deep navy and mint, is the new default theme of the launcher and of the game's own overlays (F9 performance panel, F10 menu, pipeline banner). The other themes stay in the launcher's palette.
+- The launcher is lighter: system fonts (Segoe UI Variable, Cascadia Mono) instead of a bundled web font (190 KB less), no drop shadows, shorter transitions.
+- Settings sit in bordered panels with a row per setting, section headings in small capitals, and the active choice (sidebar item, segment) outlined in the accent rather than filled. The rail shows a small mark beside the name.
+- No translated program changes: the first start of this build only remakes pipelines from their saved blobs.
+
+## 0.2.2 - Faster Shader Math switch (test)
+
+- Launcher, Advanced: **Faster Shader Math (Experimental)**, off by default. It sets `LARP_FAST_LEGACY_ALL=1`: the console's legacy multiply (zero times anything is zero) becomes a plain multiply also in the programs that test for NaN and infinity, which VODKA keeps exact since its water foam fix (f9586a27). Products of a division, a reciprocal square root, an exponential or a logarithm keep their checks in every program, as before.
+- Measured on the ten heaviest translated programs of the game on an RTX 4060 Laptop: 14 % fewer instructions (13 to 22 % in the six it changes), all passing the DXIL validator. A zero check costs about three times a multiply-add there. Not yet timed in play.
+- Each setting of the switch is translated once per Shake version (about 40 minutes at the first start with it); once both have been built, changing it takes about a minute. Turn it on before the first start of 0.2.2 to wait only once. If black dots appear where they did not before, turn it off.
+
 ## 0.2.1 - Direct uploads switch (test)
 
 - Launcher, Advanced: **Direct Uploads (Experimental)**, off by default. It sets `LARP_HEAP_DIRECT=1` and `LARP_OBJECT_DIRECT=1`: on cards with GPU upload heaps (Resizable BAR), the title's descriptor heap and its CPU-written buffers are written straight into card memory instead of going through the copy queue, so the graphics queue waits less for uploads. Without GPU upload heaps nothing changes. In the last timed session on an RTX 4060 Laptop the graphics queue waited 0.86 ms a frame for the copy queue; the switch can win at most about that. Not yet measured in play.

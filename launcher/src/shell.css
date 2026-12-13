@@ -12,27 +12,9 @@
  * Sizes are for a 1040x700 window; main.ts zooms the whole page with the window.
  * ============================================================================ */
 
-@font-face {
-  font-family: Archivo;
-  src: url(./fonts/archivo-latin.woff2) format("woff2");
-  font-weight: 100 900;
-  font-stretch: 62% 125%;
-  font-style: normal;
-  font-display: block;
-}
-
-@font-face {
-  font-family: Archivo;
-  src: url(./fonts/archivo-italic-latin.woff2) format("woff2");
-  font-weight: 100 900;
-  font-stretch: 62% 125%;
-  font-style: italic;
-  font-display: block;
-}
-
 :root {
-  --font-sans: Archivo, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
-  --font-display: Archivo, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
   --r: 8px;
   --r-in: 6px;
   --radius-xs: var(--r-in);
@@ -56,25 +38,25 @@
 
 :root[lang="zh-CN"],
 :root[lang="zh-TW"] {
-  --font-sans: Archivo, "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft JhengHei UI", system-ui, sans-serif;
-  --font-display: Archivo, "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft JhengHei UI", system-ui, sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "Microsoft JhengHei UI", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Microsoft YaHei UI", "Microsoft JhengHei UI", system-ui, sans-serif;
   --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, "Microsoft YaHei UI", monospace;
 }
 
 :root[lang="ko"] {
-  --font-sans: Archivo, "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
-  --font-display: Archivo, "Segoe UI Variable Display", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  --font-sans: "Segoe UI Variable Text", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
+  --font-display: "Segoe UI Variable Display", "Segoe UI", "Malgun Gothic", system-ui, sans-serif;
 }
 
 html[dir="rtl"] {
-  /* Archivo covers the Latin wordmark. Use local Arabic faces for the UI. */
+  /* Local Arabic faces for the UI. */
   --font-sans: "Segoe UI", "Noto Sans Arabic", Tahoma, Arial, system-ui, sans-serif;
   --font-display: var(--font-sans);
   --font-mono: "Cascadia Mono", Consolas, "Segoe UI", "Noto Sans Arabic", Tahoma, monospace;
 }
 
 html[dir="rtl"] .wordmark {
-  --font-display: Archivo, "Segoe UI", sans-serif;
+  --font-display: "Segoe UI", sans-serif;
   font-family: var(--font-display);
 }
 

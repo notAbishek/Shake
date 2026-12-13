@@ -6522,7 +6522,19 @@ impl<'a> Lower<'a> {
         self.s.m.extract(c, product, 0)
     }
 
-    /// `0 Ã— anything = 0`, as in D3D9: the product of sources 0 and 1 of `inst`, `a`
+    /// `LARP_FAST_LEGACY_ALL=1` (opt-in, the launcher's Faster Shader Math): the legacy multiply's
+/// shortcut ([`legacy_product`] with `fast`) also in programs that classify NaN and infinity
+/// (`v_cmp_class`), which keep every zero check otherwise (VODKA f9586a27, its water foam).
+/// The zero checks cost about three times a multiply-add on an RTX 4060 Laptop, and six of the
+/// ten heaviest translated programs there classify. Products of a division, reciprocal square
+/// root, exponential or logarithm keep their checks, as in every other program. In the shader
+/// cache key (`crate::SWITCHES`).
+pub(crate) fn fast_legacy_all() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var("LARP_FAST_LEGACY_ALL").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// `0 Ã— anything = 0`, as in D3D9: the product of sources 0 and 1 of `inst`, `a`
     /// and `b` as [`Self::fsrc`] reads them.
     ///
     /// A source multiplied by itself is the plain product, which gives the same bits for
@@ -6536,7 +6548,7 @@ impl<'a> Lower<'a> {
             return self.s.m.bin(c, Bin::Mul, a, a);
         }
         let fast = super::shader_opt() & super::FAST_MUL_LEGACY != 0
-            && !self.has_class_check
+            && (!self.has_class_check || Self::fast_legacy_all())
             && !self.s.m.may_be_non_finite(a, 3)
             && !self.s.m.may_be_non_finite(b, 3);
         legacy_product(&mut self.s.m, c, a, b, fast)

@@ -106,6 +106,14 @@ pub struct LaunchOptions {
     /// Writes into CPU-mapped card memory in place of copy-queue uploads
     /// (`LARP_HEAP_DIRECT` and `LARP_OBJECT_DIRECT`), off by default.
     pub direct_uploads: bool,
+    /// The legacy multiply shortcut in every translated program (`LARP_FAST_LEGACY_ALL`),
+    /// off by default; a change retranslates every shader once.
+    pub fast_shader_math: bool,
+    /// Streamed textures detiled on the CPU rather than the GPU (`LARP_GPU_DETILE=0`),
+    /// off by default.
+    pub cpu_detile: bool,
+    /// The GPU time of each part of the frame in the log (`LARP_CARD_TIMES=1`), off by default.
+    pub gpu_timing_log: bool,
     pub gpu_crash_diagnostics: bool,
     #[serde(flatten, with = "ds_input")]
     pub ds_input: PlayStationInput,
@@ -147,6 +155,9 @@ impl Default for LaunchOptions {
             async_compute: true,
             weather_fix: false,
             direct_uploads: false,
+            fast_shader_math: false,
+            cpu_detile: false,
+            gpu_timing_log: false,
             gpu_crash_diagnostics: false,
             ds_input: PlayStationInput::Auto,
             ds_triggers: true,
@@ -170,7 +181,7 @@ pub struct Theme {
 impl Default for Theme {
     fn default() -> Self {
         Self {
-            preset: "ember".into(),
+            preset: "lagoon".into(),
             colors: Default::default(),
         }
     }
@@ -413,7 +424,7 @@ impl Config {
         ensure!(
             matches!(
                 self.theme.preset.as_str(),
-                "ember" | "obsidian" | "paper" | "zinc" | "chalk"
+                "lagoon" | "ember" | "obsidian" | "paper" | "zinc" | "chalk"
             ),
             "Unknown theme"
         );

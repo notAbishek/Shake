@@ -1,0 +1,154 @@
+/* ============================================================================
+ * Shake look: a light layer over shell.css.
+ *
+ * - System fonts only (Segoe UI Variable, Cascadia Mono): no web font to load.
+ * - No drop shadows and short transitions: hairlines and one accent instead.
+ * - Settings sit in bordered panels, a row per setting: its name and hint on
+ *   the left, the control on the right; section headings in small capitals.
+ * - The active choice (rail item, segment) is outlined in the accent rather
+ *   than filled with it.
+ * Every colour comes from the theme tokens (theme.css / Palette Studio), so
+ * all presets, the light ones included, keep working.
+ * ============================================================================ */
+
+:root {
+  --font-mono: "Cascadia Mono", "Cascadia Code", Consolas, ui-monospace, monospace;
+  --dur: 90ms;
+  --page: color-mix(in srgb, var(--bg-elevated) 88%, var(--bg));
+  --panel: color-mix(in srgb, var(--bg-elevated) 55%, var(--surface));
+  --line: color-mix(in srgb, var(--fg) 8%, transparent);
+  --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+  --accent-line: color-mix(in srgb, var(--accent) 58%, transparent);
+}
+
+/* Lightweight: no shadows on the controls and panels (focus rings are outlines). */
+:is(.btn, .btn-launch, .card, .input, .select-native, .segmented, .seg-btn,
+    .switch-track, .rail-update-btn, .notice, .callout, .live-panel, .quick-card,
+    .preset-card, .onboarding-card, .update-banner, .palette-drawer, .shader-drawer) {
+  box-shadow: none;
+}
+
+/* ---- rail ------------------------------------------------------------------ */
+.rail {
+  border-inline-end: 1px solid var(--line);
+}
+.wordmark {
+  padding: 8px 10px 22px;
+}
+.wordmark-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-display);
+  font-style: normal;
+  font-weight: 700;
+  font-stretch: normal;
+  font-size: 22px;
+  line-height: 1;
+  letter-spacing: 0.01em;
+  text-transform: none;
+}
+.wordmark-name::before {
+  content: "";
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: linear-gradient(135deg, var(--accent) 0 52%, transparent 52% 64%, var(--accent) 64%);
+}
+.wordmark-by {
+  background: transparent;
+  color: var(--accent);
+  outline: 1px solid var(--accent-line);
+  outline-offset: -1px;
+  font-weight: 700;
+}
+.nav-item {
+  height: 40px;
+  font-size: 14px;
+  font-weight: 550;
+}
+.nav-item[aria-selected="true"] {
+  background: var(--accent-soft);
+  color: var(--fg);
+  outline: 1px solid var(--accent-line);
+  outline-offset: -1px;
+}
+.nav-item[aria-selected="true"] > svg {
+  color: var(--accent);
+}
+.rail-update-btn {
+  background: var(--panel);
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+
+/* ---- page ------------------------------------------------------------------ */
+.page-title {
+  font-size: 26px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+}
+:is(.section-title, .adv-section-title, .adv-group-title, .drawer-section-label) {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--fg-subtle);
+}
+.card {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding-inline: 18px;
+}
+.card > .setting-row:last-child,
+.card .flat-rows > .setting-row:last-child {
+  border-bottom: 0;
+}
+
+/* ---- rows ------------------------------------------------------------------ */
+.setting-row {
+  min-height: 58px;
+  padding: 12px 0;
+}
+.setting-label {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--fg);
+}
+.setting-desc {
+  margin-top: 2px;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--fg-muted);
+}
+
+/* ---- controls -------------------------------------------------------------- */
+.segmented {
+  background: var(--bg);
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+.seg-btn[aria-checked="true"] {
+  background: var(--accent-soft);
+  color: var(--fg);
+  outline: 1px solid var(--accent-line);
+  outline-offset: -1px;
+}
+.switch-track {
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+.slider-input {
+  accent-color: var(--accent);
+}
+:is(.input, .select-native) {
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+:is(.input, .select-native):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}

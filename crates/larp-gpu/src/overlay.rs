@@ -233,8 +233,8 @@ impl Look {
 
 /// Theme palette for all in-game overlays (F9 performance HUD, F10 settings
 /// menu, and pipeline compilation banner). Mirrors the VODKA launcher's CSS
-/// design tokens (`launcher/src/theme.css`), defaulting to **Ember** (dark
-/// volcanic charcoal & orange) and overridable via `LARP_OVERLAY_THEME`.
+/// design tokens (`launcher/src/theme.css`), defaulting to **Lagoon** (deep
+/// navy & mint) and overridable via `LARP_OVERLAY_THEME`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct OverlayPalette {
     bg: [u8; 3],
@@ -363,9 +363,26 @@ impl OverlayPalette {
         warn: [0xb8, 0xb8, 0xb8],
         danger: [0xff, 0xff, 0xff],
     };
+    /// Shake's own default: deep navy and mint, as the launcher's Lagoon preset.
+    const LAGOON: Self = Self {
+        bg: [0x07, 0x0c, 0x16],
+        bg_elevated: [0x0c, 0x13, 0x22],
+        surface: [0x13, 0x1c, 0x2e],
+        surface_hover: [0x1a, 0x25, 0x39],
+        border: [0x1e, 0x2a, 0x3f],
+        border_strong: [0x2f, 0x40, 0x60],
+        fg: [0xe6, 0xed, 0xf6],
+        fg_muted: [0x93, 0xa1, 0xb5],
+        fg_subtle: [0x5f, 0x6e, 0x85],
+        accent: [0x3d, 0xdc, 0x97],
+        ok: [0x4a, 0xde, 0x80],
+        warn: [0xf5, 0xb8, 0x4a],
+        danger: [0xf8, 0x71, 0x71],
+    };
 
     fn from_preset(name: &str) -> Option<Self> {
         match name.trim().to_ascii_lowercase().as_str() {
+            "lagoon" => Some(Self::LAGOON),
             "ember" => Some(Self::EMBER),
             "obsidian" => Some(Self::OBSIDIAN),
             "paper" => Some(Self::PAPER),
@@ -377,7 +394,7 @@ impl OverlayPalette {
     }
 
     fn parse(spec: &str) -> Self {
-        let mut p = Self::EMBER;
+        let mut p = Self::LAGOON;
         for part in spec.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             if let Some((key, val)) = part.split_once('=') {
                 if key.eq_ignore_ascii_case("preset") {
@@ -426,7 +443,7 @@ fn palette() -> &'static OverlayPalette {
             .ok()
             .filter(|s| !s.trim().is_empty())
             .map(|s| OverlayPalette::parse(&s))
-            .unwrap_or(OverlayPalette::EMBER)
+            .unwrap_or(OverlayPalette::LAGOON)
     })
 }
 
@@ -1151,7 +1168,8 @@ mod theme_tests {
         assert_eq!(OverlayPalette::parse("ember"), OverlayPalette::EMBER);
         assert_eq!(OverlayPalette::parse("paper"), OverlayPalette::PAPER);
         assert_eq!(OverlayPalette::parse("ink"), OverlayPalette::INK);
-        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::EMBER);
+        assert_eq!(OverlayPalette::parse("lagoon"), OverlayPalette::LAGOON);
+        assert_eq!(OverlayPalette::parse("unknown"), OverlayPalette::LAGOON);
 
         let custom = OverlayPalette::parse("obsidian;accent=#ff5500;bg=#101010;ok=#00ff88");
         assert_eq!(custom.bg, [0x10, 0x10, 0x10]);

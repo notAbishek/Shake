@@ -47,6 +47,7 @@ import {
   buildThemeForPreset,
   contrastInkForHex,
   CORE_TOKEN_KEYS,
+  DEFAULT_PRESET,
   detectActivePreset,
   formatCssTokensSnippet,
   getPreset,
@@ -92,6 +93,7 @@ import { esc, navigationIndex, renderChoices, renderSwitch } from './ui'
 import './theme.css'
 import './style.css'
 import './shell.css'
+import './look.css'
 
 const TABS: { id: Tab; label: string; icon: string }[] = [
   { id: 'Play', label: 'Play', icon: icons.play },
@@ -2914,7 +2916,7 @@ function drawPaletteDrawer(): void {
 
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === DEFAULT_PRESET
   }
 }
 
@@ -2958,7 +2960,7 @@ function applyTokenColorChange(tokenKey: string, hexValue: string, fromCoreAccen
   const resetBtn = el<HTMLButtonElement>('palette-reset-btn')
   if (resetBtn) {
     resetBtn.textContent = custom ? t('Reset Overrides') : t('Reset Default')
-    resetBtn.disabled = !custom && activePreset === 'ember'
+    resetBtn.disabled = !custom && activePreset === DEFAULT_PRESET
   }
 
   scheduleColorSave()
@@ -3896,7 +3898,7 @@ async function runAction(name: string, triggerBtn?: HTMLButtonElement): Promise<
     case 'palette-reset': {
       const activePreset = detectActivePreset(config.theme)
       const custom = hasCustomTokenOverrides(config.theme)
-      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset('ember')
+      config.theme = custom ? buildThemeForPreset(activePreset) : buildThemeForPreset(DEFAULT_PRESET)
       applyThemeToDocument(config.theme)
       drawPaletteDrawer()
       updatePaletteTrigger()

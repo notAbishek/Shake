@@ -34,7 +34,33 @@ export const THEME_TOKENS: ThemeTokenMeta[] = [
 
 export const CORE_TOKEN_KEYS = ['bg', 'surface', 'fg', 'accent'] as const
 
+/** The preset a new or reset launcher uses (and the game's overlays without a theme). */
+export const DEFAULT_PRESET: PresetId = 'lagoon'
+
 export const PALETTE_PRESETS: PalettePreset[] = [
+  {
+    id: 'lagoon',
+    backendPreset: 'lagoon',
+    name: 'Lagoon',
+    tagline: 'Deep navy & mint',
+    scheme: 'dark',
+    tokens: {
+      bg: '#070c16',
+      'bg-elevated': '#0c1322',
+      surface: '#131c2e',
+      'surface-hover': '#1a2539',
+      border: '#1e2a3f',
+      'border-strong': '#2f4060',
+      fg: '#e6edf6',
+      'fg-muted': '#93a1b5',
+      'fg-subtle': '#5f6e85',
+      accent: '#3ddc97',
+      'accent-fg': '#03140c',
+      ok: '#4ade80',
+      warn: '#f5b84a',
+      danger: '#f87171',
+    },
+  },
   {
     id: 'ember',
     backendPreset: 'ember',
@@ -205,7 +231,7 @@ export function detectActivePreset(theme: Theme): PresetId {
   const found = PALETTE_PRESETS.find(
     preset => preset.id !== 'ink' && preset.backendPreset === theme.preset,
   )
-  return found ? found.id : 'ember'
+  return found ? found.id : DEFAULT_PRESET
 }
 
 export function hasCustomTokenOverrides(theme: Theme): boolean {

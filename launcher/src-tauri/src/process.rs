@@ -324,6 +324,9 @@ const MANAGED_LARP_ENV_KEYS: &[&str] = &[
     "LARP_WEATHER_FIX",
     "LARP_HEAP_DIRECT",
     "LARP_OBJECT_DIRECT",
+    "LARP_FAST_LEGACY_ALL",
+    "LARP_GPU_DETILE",
+    "LARP_CARD_TIMES",
     "LARP_DS_TRIGGERS",
     "LARP_DS_HAPTICS",
     "LARP_DS_TRIGGER_STRENGTH",
@@ -575,6 +578,18 @@ fn prepare_command(config: &Config, root: &Path, kind: Kind) -> Result<Command> 
     // where GPU upload heaps exist (else the copy queue, as with the switch off).
     if launch.direct_uploads {
         child.env("LARP_HEAP_DIRECT", "1").env("LARP_OBJECT_DIRECT", "1");
+    }
+    // The legacy multiply shortcut also in programs that classify NaN (part of the shader
+    // cache key: a change retranslates every shader once).
+    if launch.fast_shader_math {
+        child.env("LARP_FAST_LEGACY_ALL", "1");
+    }
+    // Test switch for GPU time: CPU detiling (changes no pipeline).
+    if launch.cpu_detile {
+        child.env("LARP_GPU_DETILE", "0");
+    }
+    if launch.gpu_timing_log {
+        child.env("LARP_CARD_TIMES", "1");
     }
     // GPU crash diagnostics: the engine's device-removed data (DRED) switch,
     // set only when on. Not managed: a `LARP_D3D12_DRED` a user set by hand
@@ -2213,6 +2228,9 @@ mod tests {
         launch.dstorage_cache_gb = Some(4);
         launch.gpu_crash_diagnostics = true;
         launch.direct_uploads = true;
+        launch.fast_shader_math = true;
+        launch.cpu_detile = true;
+        launch.gpu_timing_log = true;
         let child = prepare_command(&config, &root, Kind::Play).unwrap();
         let set: Vec<String> = child
             .get_envs()
@@ -2231,6 +2249,9 @@ mod tests {
             "LARP_DS_SDL",
             "LARP_HEAP_DIRECT",
             "LARP_OBJECT_DIRECT",
+            "LARP_FAST_LEGACY_ALL",
+            "LARP_GPU_DETILE",
+            "LARP_CARD_TIMES",
         ] {
             assert!(set.iter().any(|k| k == key), "{key} not set by the test launch");
         }
