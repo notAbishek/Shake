@@ -1,5 +1,3 @@
-//! Ported from LarpCity's `gameinput/taps.rs` (GPL-3.0-or-later).
-//!
 //! Keep every sampled digital KB/M press for the title, however its reads
 //! fall: the poll samples every 8 ms, the title reads a pad's current
 //! reading once a frame, and a busy scene stalls it for hundreds of ms.
@@ -8,6 +6,7 @@
 //! waits [`KEEP`] for a read. Never replay taps on a later device, after
 //! a long stall, or when another device's hold of the button ends; analog
 //! stick motion follows its own rules.
+// Ported from larpcity/larp, commit a5be5808 (GPL-3.0-or-later).
 use super::PadState;
 
 /// How long an unread press waits for the title: longer than the hitches
@@ -47,11 +46,12 @@ impl Taps {
         let (mut press, mut lift) = (0u16, 0u16);
         for (i, (unread, expires)) in self.unread.iter_mut().zip(&mut self.expires).enumerate() {
             let bit = 1u16 << i;
+            if *unread != 0 && now >= *expires {
+                *unread = 0;
+            }
             if rising & bit != 0 {
                 *unread = (*unread + 1).min(MOST);
                 *expires = now.saturating_add(KEEP);
-            } else if *unread != 0 && now >= *expires {
-                *unread = 0;
             }
             if *unread != 0 {
                 // The title last saw it down: the next press needs an up first.
@@ -157,6 +157,16 @@ mod tests {
         t.poll(rest, true, 960_000);
         assert_eq!(t.poll(rest, true, 1_890_000), jump);
         assert_eq!(read(&mut t, rest, 1_910), rest);
+    }
+
+    #[test]
+    fn a_new_press_after_a_poll_stall_does_not_revive_expired_taps() {
+        let mut taps = Taps::default();
+        taps.poll(pad(A), true, 0);
+        taps.poll(pad(0), true, 8_000);
+        assert_eq!(read(&mut taps, pad(A), 1200), pad(A));
+        assert_eq!(read(&mut taps, pad(0), 1216), pad(0));
+        assert_eq!(read(&mut taps, pad(0), 1232), pad(0));
     }
 
     #[test]

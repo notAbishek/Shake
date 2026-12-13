@@ -637,7 +637,48 @@ fn apply_archive(archive_file: File, install_dir: &Path) -> Result<(Option<Vec<u
 }
 
 /// Download, SHA-256 verify, extract, self-replace, and relaunch Shake from the latest GitHub Release.
-pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path) -> Result<UpdateInfo> {
+/// Whether the window may close now: not while an update writes files (from VODKA 0.7.0).
+struct CloseGate(std::sync::Mutex<bool>);
+
+impl CloseGate {
+    fn begin_close(&self) -> bool {
+        match self.0.try_lock() {
+            Ok(mut closing) => {
+                *closing = true;
+                true
+            }
+            Err(std::sync::TryLockError::WouldBlock) => false,
+            Err(std::sync::TryLockError::Poisoned(_)) => true,
+        }
+    }
+
+    fn begin_install(&self) -> Result<std::sync::MutexGuard<'_, bool>> {
+        let closing = self.0.try_lock().map_err(|_| anyhow!("Another update is in progress"))?;
+        ensure!(!*closing, "Shake is closing");
+        Ok(closing)
+    }
+}
+
+static CLOSE_GATE: CloseGate = CloseGate(std::sync::Mutex::new(false));
+
+/// The launcher's window asks before it closes: false while an update is being installed.
+pub fn begin_close() -> bool {
+    CLOSE_GATE.begin_close()
+}
+
+/// Earlier releases to go back to. VODKA 0.7.0 offers this from its own release pages; Shake has
+/// none to offer until a build names its release repository (`SHAKE_UPDATE_REPO`), and even then
+/// it does not install an older Shake over a newer one.
+pub fn previous_releases() -> Result<Vec<UpdateInfo>> {
+    bail!("Going back to an earlier release is not available in this Shake build.")
+}
+
+/// Installs the newest release (`version` must be None: going back is not offered).
+pub fn install_and_restart(app: &AppHandle, base: &Path, core_exe: &Path, version: Option<&str>) -> Result<UpdateInfo> {
+    if version.is_some() {
+        bail!("Going back to an earlier release is not available in this Shake build.");
+    }
+    let _installing = CLOSE_GATE.begin_install()?;
     let info = check()?;
     if !info.update_available {
         bail!("Shake v{} is already up to date", info.current_version);

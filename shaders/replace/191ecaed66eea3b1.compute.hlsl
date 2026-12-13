@@ -8,7 +8,7 @@
 // root; +0x7c0: four values). A tile with a pixel whose result is the mark -1 (0x7d94) gets bit 14 of
 // its flag word set.
 //
-// Structured -O3 form preserving exact mathematical/visual equivalence with the console program:
+// Structured -O3 port of the flat shader. Rounding can differ in the filter taps.
 // - Material-flag 27-way cascade (0x03e0..0x05ec) collapsed into static const MAT_FLAGS[32].
 // - Flat `if (live)` / `j_*` / `ex` register machine replaced with structured nested control flow and
 //   locally-scoped typed variables.
@@ -21,7 +21,7 @@
 //   unified into two [loop] marches (steps 0..3 pre-barrier, steps 4..11 post-barrier).
 // - Interface: user data b0 space0 (8 dwords), t252/t253 space1, immediate samplers s0..s4 space0,
 //   [numthreads(256, 1, 1)], no [WaveSize].
-// Ported from larpcity/larp #5603 (9e7b1c3c48); kept from VODKA's flat form: the tile list is R32_UINT, so
+// jstBRA (larpcity/larp #5603, 9e7b1c3c48) and ly05010419 (VODKA #939). The tile list is R32_UINT, so
 // its word is read as uint and bit 14 is set with InterlockedOr (the typed-UAV fix of v0.2.2), and the
 // console-wave exchange marks are atomic ORs.
 
@@ -142,7 +142,7 @@ RWTexture2D<float4> rwtex(uint e) { return heap_rwtexture(min(e, NULL_SLOT)); }
 Texture2D<float4> heap_tex(uint x) { return heap_texture(min(x >> 5u, TITLE_SLOTS_END)); }
 
 // ---------------------------------------------------------------------------------------------------
-// Exact console arithmetic primitives.
+// Arithmetic helpers from the flat shader.
 
 float fadd(float a, float b) { precise float r = a + b; return r; }
 float fsub(float a, float b) { precise float r = a - b; return r; }

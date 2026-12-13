@@ -17,7 +17,8 @@
 //!
 //! The compiler is dxc: the one `DXC` names, else on a Windows host the
 //! newest of the Windows Kits, else `dxc` on the path. Flags: `-O3` (dxc's
-//! default, stated); validation on, which also writes the container's hash
+//! default, stated), plus a separate -Od tiled-shadow variant for affected
+//! Blackwell drivers. Validation is on and also writes the container's hash
 //! (native D3D12 refuses a container without one outside developer mode);
 //! `-Qstrip_reflect` drops the reflection part, which no runtime reads.
 //!
@@ -31,8 +32,12 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
+#[path = "build_support/shader_output.rs"]
+mod shader_output;
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build_support/shader_output.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKVersion,DATA");
         println!("cargo:rustc-link-arg-bins=/EXPORT:D3D12SDKPath,DATA");
@@ -102,21 +107,22 @@ fn dxc() -> PathBuf {
     "dxc".into()
 }
 
-/// A source to compile, where to, and whether with `FAST_MATH`.
+/// A source to compile, where to, whether with `FAST_MATH`, and DXC's optimisation level.
 struct Job<'a> {
     from: &'a Path,
     to: PathBuf,
     profile: &'static str,
     fast: bool,
+    opt: &'static str,
 }
 
 /// One file compiled; written beside the output and renamed, so a reader
 /// never sees half a file, and on failure the old output stays.
 fn compile(dxc: &Path, job: &Job) -> Result<(), String> {
-    let Job { from, to, profile, fast } = job;
+    let Job { from, to, profile, fast, opt } = job;
     let part = to.with_extension("dxil.part");
     let run = Command::new(dxc)
-        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", "-O3", "-Qstrip_reflect"])
+        .args(["-nologo", "-T", profile, "-E", "main", "-HV", "2021", opt, "-Qstrip_reflect"])
         .args(fast.then_some("-DFAST_MATH"))
         .arg(from)
         .arg("-Fo")
@@ -127,6 +133,37 @@ fn compile(dxc: &Path, job: &Job) -> Result<(), String> {
         return Err(format!("{}:\n{}", from.display(), String::from_utf8_lossy(&run.stderr)));
     }
     std::fs::rename(&part, to).map_err(|e| format!("{}: {e}", to.display()))
+}
+
+/// The loader checks beside the executable and two directories above it.
+/// Only the usual `target/<triple>/<profile>` layout reaches the packager's
+/// shader folder that way. Stage the same files beside other Cargo builds.
+fn stage_replacements(out: &Path, built: &[PathBuf]) {
+    let cargo_out = PathBuf::from(std::env::var_os("OUT_DIR").expect("Cargo sets OUT_DIR"));
+    // <profile>/build/larp-<hash>/out
+    let Some(bin) = cargo_out.ancestors().nth(2)
+        .filter(|p| p.ends_with("build")).and_then(Path::parent) else {
+        println!("cargo:warning=Cannot locate the profile folder from {}", cargo_out.display());
+        return;
+    };
+    if bin.ancestors().nth(2) == out.parent() {
+        return;
+    }
+    let dir = bin.join("shader-replace");
+    println!("cargo:rerun-if-changed={}", dir.display());
+    let stage = |dir: &Path, files: &[PathBuf]| {
+        if !shader_output::stage(dir, files).unwrap_or_else(|e| panic!("{}: {e}", dir.display())) {
+            println!("cargo:warning=Leaving custom shader folder intact: {}", dir.display());
+            return false;
+        }
+        true
+    };
+    if stage(&dir, built) {
+        let sidecar = out.join("nvidia-od").join("191ecaed66eea3b1.compute.dxil");
+        if sidecar.is_file() {
+            stage(&dir.join("nvidia-od"), &[sidecar]);
+        }
+    }
 }
 
 // The output directory is locked across builds. Within a build every job
@@ -160,7 +197,7 @@ fn compile_pending(jobs: Vec<Job>, failed: &mut Vec<String>) {
 }
 
 fn replacements() {
-    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(2).unwrap();
     let shaders = repo.join("shaders");
     let sources = shaders.join("replace");
     let out = repo.join("target").join("shader-replace");
@@ -188,6 +225,7 @@ fn replacements() {
     newest_include(&shaders, &mut include);
     let mut jobs = Vec::new();
     let mut failed: Vec<String> = Vec::new();
+    let mut built = Vec::new();
     for path in &files {
         let (Some(name), Some(kind)) =
             (path.file_stem().and_then(|s| s.to_str()), path.extension().and_then(|e| e.to_str()))
@@ -202,8 +240,10 @@ fn replacements() {
             continue;
         };
         let from = modified(path);
+        let extension = if kind == "hlsl" { "dxil" } else { kind };
+        let to = out.join(format!("{name}.{extension}"));
+        built.push(to.clone());
         if kind != "hlsl" {
-            let to = out.join(format!("{name}.{kind}"));
             if modified(&to) < from
                 && let Err(e) = std::fs::copy(path, &to)
             {
@@ -211,15 +251,28 @@ fn replacements() {
             }
             continue;
         }
+        let fresh = |to: &Path| modified(to).is_some_and(|made| Some(made) >= from && Some(made) >= include);
         let two_ways = std::fs::read_to_string(path).is_ok_and(|text| text.contains("#ifdef FAST_MATH"));
         for fast in [false, true] {
             let to = if fast { &fast_out } else { &out }.join(format!("{name}.dxil"));
-            if (fast && !two_ways) || modified(&to).is_some_and(|made| Some(made) >= from && Some(made) >= include) {
+            if (fast && !two_ways) || fresh(&to) {
                 continue;
             }
-            jobs.push(Job { from: path.as_path(), to, profile, fast });
+            jobs.push(Job { from: path.as_path(), to, profile, fast, opt: "-O3" });
+        }
+        // VODKA 0.7.0: an -Od build of the tiled sun shadow program, which Blackwell cards on the 616-620
+        // drivers take in place of an -O3 build that is not the known structured one (`shader_replace`).
+        if name == "191ecaed66eea3b1.compute" {
+            let dir = out.join("nvidia-od");
+            std::fs::create_dir_all(&dir).unwrap_or_else(|e| panic!("{}: {e}", dir.display()));
+            println!("cargo:rerun-if-changed={}", dir.display());
+            let od = dir.join(format!("{name}.dxil"));
+            if !fresh(&od) {
+                jobs.push(Job { from: path.as_path(), to: od, profile, fast: false, opt: "-Od" });
+            }
         }
     }
     compile_pending(jobs, &mut failed);
     assert!(failed.is_empty(), "replacement shaders:\n{}", failed.join("\n"));
+    stage_replacements(&out, &built);
 }
